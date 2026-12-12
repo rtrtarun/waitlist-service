@@ -10,6 +10,7 @@ Run from the repo root in Git Bash. There is no local JDK or Maven: everything r
 3. Full test suite, including the PostgreSQL tests, against a throwaway database:
    `docker compose --profile test run --rm tests 2>&1 | grep -E "Tests run:|FAIL|ERROR|BUILD"`
    Pass only if the last summary shows `Failures: 0, Errors: 0, Skipped: 0` and `BUILD SUCCESS`.
+   The `tests` service runs `mvn -B verify`, which also writes the JaCoCo coverage report to `target/site/jacoco/index.html` (figures in `target/site/jacoco/jacoco.csv`; report only, no gate until T-08).
    `Skipped` above 0 means the PostgreSQL suite did not run: that is a failure.
    A `WARNING ... directory down` stack trace is the intended output of one test.
 4. Stop the test database: `docker compose --profile test stop testdb`.

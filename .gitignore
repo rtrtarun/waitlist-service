@@ -1,2 +1,5 @@
 target/
 .env
+
+# Assessment brief: kept locally, never published
+docs/*.pdf

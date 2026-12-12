@@ -10,6 +10,7 @@ One course offering: enroll, drop, FIFO waitlist promotion. Java 21, Maven, JUni
 | Current system (components, flows, contracts) | docs/architecture.md |
 | Auth and RBAC design (to implement) | docs/security-design.md |
 | Production target and gaps | docs/production-architecture.md |
+| Test levels, conventions, commands, gates | docs/test-strategy.md |
 | Assessment compliance, scope departures, submission cut line | docs/submission.md |
 | **Task backlog, rules, brief template, progress** | **docs/implementation/README.md** |
 | HTTP contract | src/main/resources/openapi/openapi.yaml |
