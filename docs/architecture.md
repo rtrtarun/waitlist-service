@@ -1,6 +1,6 @@
 # Architecture Document: Course Offering Waitlist Service
 
-Status: implemented and verified (46 automated tests passing in Docker, including 20 against PostgreSQL; container smoke-tested).
+Status: implemented and verified. Core, HTTP, PostgreSQL, Docker and the authentication and authorization layer (S1-01 to S1-07) are built; 411 automated tests pass in Docker (`Failures: 0, Errors: 0, Skipped: 0`, including the PostgreSQL suites), measured on master at the S1-09 docs sync. Not built yet: S1-10 self-status (owner action O2), ArchUnit rules (T-06), end-to-end suite (T-07), coverage and mutation gates (T-08), and the H2 hardening tasks.
 
 ## Table of Contents
 1. [Purpose and Scope](#1-purpose-and-scope)
@@ -32,7 +32,7 @@ Status: implemented and verified (46 automated tests passing in Docker, includin
 ## 1. Purpose and Scope
 This document is the single architectural reference for the course waitlist service: what it does, how it is built, how its parts fit together, and what is deliberately left out. It covers one course offering's enrollment, drop and FIFO waitlist promotion, exposed as an HTTP API backed by PostgreSQL (or an in-memory store), and packaged as a Docker image.
 
-Out of scope: course catalog, multiple offerings or terms, payments, token issuing/login, frontend, notifications, configurable policy engines. Authentication and authorization (bearer JWT, RBAC + ownership) are designed in [security-design.md](security-design.md) and scheduled as tasks S1-01 to S1-09.
+Out of scope: course catalog, multiple offerings or terms, payments, token issuing or login (an identity provider does that; `DevTokenCli` mints development tokens only), frontend, notifications, configurable policy engines. Authentication (bearer JWT) and authorization (RBAC + ownership) are in scope and implemented as designed in [security-design.md](security-design.md) (tasks S1-01 to S1-07; the S1-08 review fixes and S1-10 are tracked in [implementation/README.md](implementation/README.md)).
 
 ## 2. Source Documents and References
 | Document | Role |
@@ -45,8 +45,10 @@ Out of scope: course catalog, multiple offerings or terms, payments, token issui
 | `src/main/resources/db/schema.sql` | Published database schema |
 | [ai-use-log.md](ai-use-log.md) | AI prompt/use record and verification evidence |
 | [security-design.md](security-design.md) | Authentication and authorization design (RBAC + ownership), error contract, test plan |
-| [implementation/README.md](implementation/README.md) | Task backlog (S1, H2), rules, brief template, progress |
+| [implementation/README.md](implementation/README.md) | Task backlog (S1, T, H2, SUB), rules, brief template, progress, departures |
 | [production-architecture.md](production-architecture.md) | Target production-grade architecture (Spring Boot checklist mapped to current state, gaps, migration path) |
+| [test-strategy.md](test-strategy.md) | Test levels, conventions, commands, gates (milestone T) |
+| [cicd.md](cicd.md) | CI, release, image publishing and scanning, CodeQL, Dependabot |
 | [../README.md](../README.md) | Run instructions and limitations |
 
 ## 3. Executive Summary
@@ -81,17 +83,19 @@ The core is a transport-agnostic Java interface (`CourseOfferingService`) with t
 | F8 | HTTP API with published OpenAPI contract | extension | Done |
 | F9 | PostgreSQL persistence with cross-node safe concurrency | extension | Done |
 | F10 | Docker image and Compose stack; containerized test run | extension | Done |
-| F11 | Learner registration endpoint (setup/test support) | support | Done (unauthenticated) |
+| F11 | Learner registration endpoint (setup/test support) | support | Done (ADMIN only) |
+| F12 | Bearer JWT authentication, RBAC + ownership, RFC 9457 error bodies (security-design.md) | extension | Done (S1-01 to S1-07) |
 
 ## 6. Feature Architecture
 ```text
 F1-F7  domain behavior      -> CourseOfferingService (api) -> two implementations
-F8     HTTP exposure         -> WaitlistHttpServer -> maps results to HTTP via HttpStatusMapper
+F8     HTTP exposure         -> WaitlistHttpServer -> SecuredWaitlistService -> CourseOfferingService; results mapped via HttpStatusMapper
 F9     persistence           -> PostgresCourseOfferingService + PostgresLearnerDirectory + Database
 F10    packaging             -> Dockerfile (multi-stage), docker-compose.yml (db, api, test profile)
-F11    learner setup         -> LearnerRegistry (api) -> InMemory / Postgres learner stores
+F11    learner setup         -> LearnerRegistry (api) -> InMemory / Postgres learner stores (reached only through SecuredWaitlistService, ADMIN only)
+F12    authn / authz         -> JwtTokenVerifier (token -> Principal); AccessPolicy (grants + ownership) enforced by SecuredWaitlistService
 ```
-Rule: business behavior lives only in the two service implementations. The HTTP layer parses and maps; the store classes persist; nothing else decides eligibility, capacity or order.
+Rule: business behavior lives only in the two service implementations. The HTTP layer authenticates, parses, calls one `SecuredWaitlistService` method and maps; `AccessPolicy` is the only place that decides who may do what; the store classes persist; nothing else decides eligibility, capacity or order.
 
 ## 7. Definition Model
 The "definition" of the system is the offering definition plus the policy it runs under.
@@ -110,14 +114,18 @@ The "definition" of the system is the offering definition plus the policy it run
 
 ## 8. System Architecture
 ```text
-   HTTP client --> :8080
+   HTTP client --> :8080   (Authorization: Bearer <JWT>)
         |
         v
  +--------------------------------------------+
  | api container (eclipse-temurin:21-jre)     |
  |  WaitlistApiApplication (env config)       |
  |  WaitlistHttpServer  (/v1 routes, JSON)    |
- |     |  maps via HttpStatusMapper           |
+ |     |  authenticates via TokenVerifier     |
+ |     |  (JwtTokenVerifier), maps results    |
+ |     v                                      |
+ |  SecuredWaitlistService + AccessPolicy     |
+ |     |  (RBAC + ownership, decision log)    |
  |     v                                      |
  |  <<interface>> CourseOfferingService       |
  |     |                    |                 |
@@ -133,7 +141,7 @@ The "definition" of the system is the offering definition plus the policy it run
                | registrations (+ volume) |
                +--------------------------+
 ```
-Layers: **adapter** (HTTP) -> **port** (`CourseOfferingService`, `LearnerRegistry`) -> **implementations** (in-memory, PostgreSQL). Dependencies point inward; the `model` package has no dependencies.
+Layers: **adapter** (HTTP: parse, authenticate, encode) -> **application security** (`SecuredWaitlistService`, `AccessPolicy`) -> **port** (`CourseOfferingService`, `LearnerRegistry`) -> **implementations** (in-memory, PostgreSQL). Dependencies point inward; the `model` package has no dependencies. The domain interface stays security-free (security-design SD7). These package rules are checked by review today; the ArchUnit test (T-06) is not built yet.
 
 Runtime selection: `DATABASE_URL` set -> PostgreSQL; unset -> in-memory.
 
@@ -152,10 +160,17 @@ Runtime selection: `DATABASE_URL` set -> PostgreSQL; unset -> in-memory.
 | `PostgresLearnerDirectory` | persistence | JDBC learner store; reads on the caller's connection inside offering transactions |
 | `Database` | persistence | HikariCP pool; idempotent migration under an advisory lock |
 | `OfferingStoreException` | persistence | Unexpected persistence failure (transaction already rolled back) |
-| `WaitlistHttpServer` | http | Routing, parameter decoding, error mapping, contract serving |
+| `WaitlistHttpServer` | http | Routing, path decoding, bearer authentication (401), method check (405), one `SecuredWaitlistService` call per request, 403 mapping, problem+json errors, contract serving. Holds no policy |
 | `HttpStatusMapper` | http | Domain status -> HTTP status (checked against the OpenAPI file by a test) |
-| `Json` | http | Minimal writer for the fixed response shapes |
-| `WaitlistApiApplication` | http | Wiring from environment variables; graceful shutdown |
+| `Json` | http | Minimal writer for the fixed response shapes and RFC 9457 problem bodies |
+| `AppConfig` | http | Parses and validates the non-auth environment variables (`AppConfig.fromEnv`); messages name the variable, never its value |
+| `WaitlistApiApplication` | http | Wiring from environment variables (`AppConfig`, then `JwtTokenVerifier.fromConfig`, then the store); graceful shutdown |
+| `Role`, `Permission`, `Principal` | security | The three roles (lenient ASCII parse), the four permissions, and the verified identity (`subject` plus roles) |
+| `AccessPolicy` | security | The only grant table (role to permissions, union over roles) and the ownership rule (`sub` equals the target id, exact comparison). Pure and static |
+| `TokenVerifier`, `JwtTokenVerifier`, `AuthenticationException` | security | Nimbus-based verification: HS256 in HMAC mode (development), RS256 and ES256 in JWKS mode (https only, cached, refresh rate-limited); exact issuer, audience, `exp`, `iat`, `sub`; roles from a claim name or JSON Pointer; fixed failure reasons |
+| `SecuredWaitlistService`, `AccessDeniedException` | security | Application-layer enforcement: policy check before every domain call, one sanitized decision log line per call, then delegation to the unchanged domain services |
+| `LogSanitizer` | security | Shared escaping and truncation of every caller-controlled value that is logged |
+| `DevTokenCli` | security | Mints HS256 development tokens from the `AUTH_*` variables (ttl at most 1440 minutes; roles LEARNER, REGISTRAR, ADMIN) |
 | `WaitlistDemoCli` | cli | Console demo; no logic |
 | `Dockerfile`, `docker-compose.yml` | root | Image build, runtime stack, containerized tests |
 
@@ -165,10 +180,14 @@ Runtime selection: `DATABASE_URL` set -> PostgreSQL; unset -> in-memory.
 sequenceDiagram
   participant C as Client
   participant H as WaitlistHttpServer
+  participant A as SecuredWaitlistService
   participant S as PostgresCourseOfferingService
   participant DB as PostgreSQL
-  C->>H: PUT /v1/offering/enrollments/s3
-  H->>S: enroll("s3")
+  C->>H: PUT /v1/offering/enrollments/s3 (Authorization: Bearer token)
+  H->>H: match route, then verify the token (401 if missing or invalid)
+  H->>A: enroll(principal, "s3")
+  A->>A: AccessPolicy check, log the decision (403 if denied, no domain call)
+  A->>S: enroll("s3")
   S->>S: validate id (no DB access if invalid)
   S->>DB: BEGIN; lock offering row (FOR UPDATE)
   S->>DB: existing registration? learner lookup (same connection)
@@ -182,8 +201,11 @@ sequenceDiagram
     S->>DB: INSERT registration WAITLISTED
   end
   S->>DB: COMMIT
+  S-->>A: result
+  A-->>H: result
   H-->>C: 201 / 202 / 409 / 422 / 404 / 400 + JSON body
 ```
+Check order in the adapter (security-design 5.5): unknown path 404, then the public allow-list (`GET /v1/health`, `GET /v1/openapi.yaml`), then authentication 401, then method 405, then one `SecuredWaitlistService` call (403 on denial). Token verification, including any JWKS fetch, runs before the domain call, so it never happens inside the in-memory lock or the PostgreSQL transaction.
 ### 10.2 Drop with atomic promotion (`DELETE /v1/offering/enrollments/{learnerId}`)
 ```mermaid
 sequenceDiagram
@@ -209,12 +231,12 @@ sequenceDiagram
 The in-memory implementation performs the same steps under its `ReentrantLock`, scanning an `Iterator` and calling `it.remove()` for the promoted learner only.
 
 ### 10.3 Startup
-Read environment -> create pool -> `Database.migrate` (advisory-locked, idempotent) -> create service (insert/verify offering row) -> start HTTP server -> register shutdown hook (stop server, close pool).
+Read environment (`AppConfig.fromEnv`) -> build the token verifier (`JwtTokenVerifier.fromConfig`; fails fast, before any database work, naming the variable and never the value) -> create pool -> `Database.migrate` (advisory-locked, idempotent) -> create service (insert/verify offering row) -> wrap it in `SecuredWaitlistService` -> start HTTP server -> register shutdown hook (stop server, close pool). Startup prints the auth mode and issuer (never the secret) and the store in use to standard output.
 
 ## 11. The Data Contracts
 | Contract | Location | Guarantee |
 |---|---|---|
-| HTTP | `openapi.yaml` (OpenAPI 3.0.3), served at `/v1/openapi.yaml` | Routes, statuses, schemas. A test asserts every route, every enum value and every mapped HTTP status appears in the file |
+| HTTP | `openapi.yaml` (OpenAPI 3.0.3), served at `/v1/openapi.yaml` | Routes, statuses, media types, schemas, the bearer security scheme and roles per operation. Tests assert every route, enum value and mapped status appears in the file; every HTTP test exchange is validated against it; `ContractCoverageTest` ties every documented (method, path, status) to a scenario that produces it |
 | Database | `db/schema.sql` | `PRIMARY KEY (offering_id, learner_id)` (uniqueness and disjointness); `CHECK state IN (...)`; `CHECK (state='ENROLLED') = (enrolled_seq IS NOT NULL)`; `capacity >= 1` |
 | Java | `api` + `model` packages | Records validate in compact constructors; results are immutable |
 
@@ -229,24 +251,46 @@ HTTP status mapping:
 | enroll / drop | INVALID_REQUEST | 400 |
 | drop | DROPPED, REMOVED_FROM_WAITLIST | 200 |
 | drop | NOT_ENROLLED | 404 |
-| any | unexpected failure | 500 (`{"error":{"code","message"}}`) |
-| any | wrong method / unknown path | 405 (with `Allow`) / 404 |
+| any protected route | missing or invalid bearer token | 401 problem+json (`WWW-Authenticate`) |
+| any protected route | authenticated but not allowed | 403 problem+json |
+| `PUT /v1/learners/{learnerId}` | invalid learner input | 400 problem+json (`BAD_REQUEST`) |
+| any | unexpected failure | 500 problem+json (`INTERNAL_ERROR`, fixed text) |
+| any | wrong method / unknown path | 405 problem+json (with `Allow`) / 404 problem+json |
+
+Media types are split on purpose (security-design 7): domain outcomes (`EnrollResult`, `DropResult`, including their 400, 404, 409 and 422) are `application/json` and clients read the body `status`; every non-domain error is RFC 9457 `application/problem+json` with the `Problem` schema (`type`, `title`, `status`, `detail`, `code`) and fixed detail text. One exception is documented in the OpenAPI file: a malformed request URI (for example `%zz`) gets a plain-HTML 400 from the JDK server itself, before application code and identically for every caller.
 
 Ordering columns: `queue_seq` (assigned on join, never changes: waitlist order) and `enrolled_seq` (assigned when a seat is taken: enrolled order), both from the sequence `registration_seq`. Re-enrolling after a drop deletes the old row and inserts a new one, so the learner gets a fresh `queue_seq` (tail).
 
 ## 12. What Has Been Delivered
 - Domain model, two service implementations, HTTP adapter, PostgreSQL layer, migration, Docker image and Compose stack.
-- 46 automated tests: a shared abstract behavioral suite (20 tests) executed against the in-memory service (plus 1 implementation-specific test, 21 total) and against PostgreSQL (20), plus 5 HTTP/contract tests. Includes start-latch concurrency tests (20 threads racing for 5 seats; a mixed enroll/drop wave).
-- Verified by running `docker compose --profile test run --rm tests` (BUILD SUCCESS, 0 failures, 0 skipped) and by a manual smoke test of the running stack, including state surviving an API container restart.
-- Not yet done: `/code-review` and `/simplify` passes, a database-aware readiness check, authentication.
+- Authentication and authorization (S1-01 to S1-07): bearer JWT verification, RBAC + ownership through `AccessPolicy` and `SecuredWaitlistService`, RFC 9457 error bodies, bearer security and roles in `openapi.yaml`, `DevTokenCli`, `AUTH_*` configuration in Compose. The S1-08 review findings are tracked in [implementation/README.md](implementation/README.md) section 3.
+- Test layers T-01 to T-05 (JaCoCo report, unit gaps, contract validation of every HTTP exchange, jqwik property tests on both stores, PostgreSQL integration suite) and the CI, release, CodeQL and Dependabot workflows ([cicd.md](cicd.md)).
+- **411 automated tests** (`docker compose --profile test run --rm tests`, which runs `mvn -B verify`; `Tests run: 411, Failures: 0, Errors: 0, Skipped: 0`, `BUILD SUCCESS`):
+
+| Group | Tests |
+|---|---|
+| Shared domain suite (20 tests) on the in-memory store, plus 1 in-memory-specific test | 21 |
+| Shared domain suite on PostgreSQL | 20 |
+| Model-based properties (5 properties on each store: in-memory 1,000 tries, PostgreSQL 100) | 10 |
+| PostgreSQL integration (`PostgresPersistenceTest`: restart, drift, migration, two-instance bursts, outage, key backstop) | 10 |
+| HTTP integration with real tokens (`WaitlistHttpApiTest`, every exchange contract-validated) | 35 |
+| Contract (`ContractCoverageTest`: spec validity, examples, negative self-test, every documented method, path and status) | 8 |
+| HTTP unit (`HttpStatusMapperTest` 12, `JsonTest` 18, `PathDecodeTest` 5, `AppConfigTest` 16) | 51 |
+| Model records and demo CLI | 23 |
+| Security (`JwtTokenVerifierTest` 133, `DevTokenCliTest` 39, `SecuredWaitlistServiceTest` 27, `LogSanitizerTest` 13, `RoleTest` 11, `AccessPolicyTest` 10) | 233 |
+
+- JaCoCo report only, no gate until T-08: line 91.6% (926 of 1,011), branch 91.5% (462 of 505) in the same run.
+- The earlier figure of 46 tests was the domain, HTTP and PostgreSQL core; the shared domain suite is unchanged and still passes on both stores. The core was also smoke-tested by hand (including state surviving an API container restart); the authenticated smoke sequence is in the root README.
+- Not yet done: `/code-review` and `/simplify` passes beyond the S1-08 security review, a database-aware readiness check (H2-02), architecture rules (T-06), end-to-end suite (T-07), coverage and mutation gates (T-08).
 
 ## 13. Forward Roadmap
 | Priority | Item | Why |
 |---|---|---|
-| High | Authentication/authorization (designed: security-design.md, tasks S1) | The API is currently open |
+| High | Production identity provider: set `AUTH_JWKS_URL` and the roles claim (owner action O1); decide whether `at+jwt` access tokens must be accepted | Local and test use HS256 development tokens only; JWKS mode is unit-tested with an in-memory key source, not against a real provider |
 | High | Re-promotion trigger when a skipped learner regains eligibility while a seat is open | Closes the documented passive re-qualification gap |
 | Medium | Multiple offerings (`/v1/offerings/{id}/...`) | Schema already keys by `offering_id` |
 | Medium | Outbox table + notifications on promotion | At-least-once delivery without dual writes |
+| Medium | Learner self-status endpoint (owner action O2, task S1-10) | A learner can learn their waitlist position today only from the enroll or drop response |
 | Medium | Readiness probe that checks the database; metrics (counts, lock wait, promotion latency) | Operability |
 | Low | Versioned migrations (Flyway/Liquibase) | Current script is create-if-not-exists only |
 | Low | Indexed waitlist position / paginated waitlist reads | O(W) position lookups |
@@ -259,6 +303,8 @@ Ordering columns: `queue_seq` (assigned on join, never changes: waitlist order) 
 | 3 | HTTP adapter + OpenAPI contract + contract test | Service exposed; contract published and enforced |
 | 4 | PostgreSQL implementation behind the same interface; abstract suite reused | Persistence and multi-node-safe concurrency with proven parity |
 | 5 | Docker image, Compose stack, isolated test database | One-command run and test |
+| 6 | Authentication and authorization (S1-01 to S1-07): `Role`, `Permission`, `Principal`, `AccessPolicy`, `JwtTokenVerifier`, `SecuredWaitlistService`, RFC 9457 errors, bearer security in the contract, `DevTokenCli`, `AUTH_*` in Compose | Every route except health and the contract needs a verified token; breaking change for clients that send none |
+| 7 | Test layers and CI (T-01 to T-05, CI): JaCoCo report, unit gaps, contract validation of every HTTP exchange, property tests on both stores, PostgreSQL integration suite; CI, release, CodeQL and Dependabot workflows | The suite grew from 46 to the figure in section 12; coverage is reported, not yet gated |
 
 Behavioral difference between implementations: if the learner store fails while evaluating one waitlisted candidate, the in-memory service skips that candidate; the PostgreSQL service aborts the entire drop (rolled back), because a failed statement poisons the transaction. Either way no seat is lost and no partial state is written.
 
@@ -314,8 +360,28 @@ classDiagram
   PostgresCourseOfferingService --> PostgresLearnerDirectory : same-connection reads
   PostgresCourseOfferingService --> OfferingConfig
   InMemoryCourseOfferingService --> OfferingConfig
-  WaitlistHttpServer --> CourseOfferingService
-  WaitlistHttpServer --> LearnerRegistry
+  class SecuredWaitlistService {
+    +snapshot(Principal) OfferingSnapshot
+    +enroll(Principal, String) EnrollResult
+    +drop(Principal, String) DropResult
+    +putLearner(Principal, String, Set) Learner
+  }
+  class TokenVerifier {
+    <<interface>>
+    +verify(String) Principal
+  }
+  class AccessPolicy {
+    +permissionsOf(Principal) Set
+    +canViewOffering(Principal) boolean
+    +canActOnEnrollment(Principal, String) boolean
+    +canManageLearners(Principal) boolean
+  }
+  TokenVerifier <|.. JwtTokenVerifier
+  WaitlistHttpServer --> TokenVerifier
+  WaitlistHttpServer --> SecuredWaitlistService
+  SecuredWaitlistService --> AccessPolicy : every call
+  SecuredWaitlistService --> CourseOfferingService
+  SecuredWaitlistService --> LearnerRegistry
   WaitlistHttpServer ..> HttpStatusMapper
   WaitlistHttpServer ..> Json
   WaitlistApiApplication ..> Database
@@ -346,28 +412,36 @@ Every transition that is not a success leaves state unchanged (failure atomicity
 | Abstract test suite | `CourseOfferingServiceTest` + per-implementation subclasses | Behavioral parity proven, not assumed |
 | Critical section / pessimistic lock | `ReentrantLock`; `SELECT ... FOR UPDATE` | Atomic check-then-act per offering |
 | Unit of work | `inTransaction` in the Postgres service | Commit/rollback boundary per operation |
-| Fail-fast configuration | Offering definition check on startup | Prevents silent invariant drift |
+| Fail-fast configuration | Offering definition check and auth configuration check on startup | Prevents silent invariant drift and an API running without working authentication |
+| Application service (guard) | `SecuredWaitlistService` around the domain services | Policy enforced once, outside the verified core and outside the HTTP adapter |
+| Default deny, central policy | `AccessPolicy` (one grant table) behind `SecuredWaitlistService`; public routes only via an explicit allow-list | A new route is protected unless it is deliberately made public |
 | Idempotent migration | `schema.sql` under an advisory lock | Safe concurrent starts |
 
 Deliberately not used: strategy/policy engine, observer/event bus, singleton, ORM, dependency-injection framework.
 
 ## 19. Key API Endpoints
-| Method and path | Purpose | Success | Key errors |
-|---|---|---|---|
-| `PUT /v1/offering/enrollments/{learnerId}` | Enroll or join waitlist | 201 / 202 | 400, 404, 409, 422 |
-| `DELETE /v1/offering/enrollments/{learnerId}` | Drop (promotes) or leave waitlist | 200 | 400, 404 |
-| `GET /v1/offering` | Snapshot | 200 | |
-| `PUT /v1/learners/{learnerId}?completedCourses=A,B` | Register/replace a learner (setup/test support) | 200 | 400 |
-| `GET /v1/health` | Liveness | 200 | |
-| `GET /v1/openapi.yaml` | Published contract | 200 | |
+Every route except the two public ones needs `Authorization: Bearer <token>`. Roles come from the verified token; a principal's permissions are the union over its roles (security-design 5.2, 5.4).
 
-Quick start:
+| Method and path | Purpose | Who may call | Success | Key errors |
+|---|---|---|---|---|
+| `PUT /v1/offering/enrollments/{learnerId}` | Enroll or join waitlist | LEARNER (own id only), REGISTRAR, ADMIN | 201 / 202 | 400, 401, 403, 404, 409, 422 |
+| `DELETE /v1/offering/enrollments/{learnerId}` | Drop (promotes) or leave waitlist | LEARNER (own id only), REGISTRAR, ADMIN | 200 | 400, 401, 403, 404 |
+| `GET /v1/offering` | Snapshot (lists other learners' ids) | REGISTRAR, ADMIN | 200 | 401, 403 |
+| `PUT /v1/learners/{learnerId}?completedCourses=A,B` | Register/replace a learner (setup/test support) | ADMIN | 200 | 400, 401, 403 |
+| `GET /v1/health` | Liveness (static `{"status":"UP"}`) | public | 200 | |
+| `GET /v1/openapi.yaml` | Published contract | public | 200 | |
+
+A learner acting on another learner's id gets 403 (ownership is an exact, case-sensitive comparison of the decoded path segment with the token `sub`). Domain outcomes keep their codes for authorized callers: an admin sending a blank or padded id gets the domain 400 `INVALID_REQUEST`, a learner gets 403 first. Unknown paths are 404 for everyone; `POST` to a protected path is 401 without a token and 405 with one.
+
+Quick start (the full token flow, with the `mint` helper, is in the root [README.md](../README.md)):
 ```bash
-cp .env.example .env            # set POSTGRES_PASSWORD
+cp .env.example .env            # set POSTGRES_PASSWORD and a random AUTH_HMAC_SECRET (openssl rand -base64 48)
 docker compose up -d --build
-curl -X PUT "localhost:8080/v1/learners/a?completedCourses=CS101"
-curl -X PUT localhost:8080/v1/offering/enrollments/a
-curl localhost:8080/v1/offering
+curl localhost:8080/v1/health                                   # public
+# mint dev tokens with DevTokenCli (README), then:
+curl -X PUT "localhost:8080/v1/learners/ada?completedCourses=CS101" -H "Authorization: Bearer $ADMIN"
+curl -X PUT localhost:8080/v1/offering/enrollments/ada          -H "Authorization: Bearer $ADA"   # subject ada, role LEARNER
+curl localhost:8080/v1/offering                                 -H "Authorization: Bearer $REGISTRAR"
 ```
 
 ## 20. Cross-Cutting Concerns
@@ -376,39 +450,42 @@ curl localhost:8080/v1/offering
 | Concurrency | In-memory: one `ReentrantLock` around every public operation. PostgreSQL: one transaction per operation with `FOR UPDATE` on the offering row (serializes writers per offering across nodes); uniqueness backed by the primary key. Tests: start-latch races (20 threads for 5 seats; mixed enroll/drop) assert invariants |
 | Transactions | Commit on any domain outcome; roll back on any exception; no partial state |
 | Validation | IDs checked before any lock or database access; records validate on construction; HTTP path segments percent-decoded (`+` kept literal) |
-| Error handling | Domain failures are statuses; unexpected errors become `500` with a generic body (details only in logs); request body reads bounded to 8 KB |
-| Security | Runs as non-root (uid 10001); binds loopback unless `BIND_ADDRESS` is set (the image sets `0.0.0.0` for the container); credentials only via environment, never logged, `.env` git-ignored, Compose refuses to start without `POSTGRES_PASSWORD`. **Gaps:** no authentication; `PUT /v1/learners` is open; plain HTTP |
-| Observability | `System.Logger` (DEBUG on promotion, WARNING on a skipped lookup, ERROR on unhandled request errors); `/v1/health` liveness. No metrics yet |
-| Configuration | Environment variables only (see `WaitlistApiApplication` javadoc) |
+| Error handling | Domain failures are statuses in result bodies. Every non-domain error (401, 403, 404, 405, learner-input 400, 500) is RFC 9457 `application/problem+json` with fixed detail text: no reason, stack trace, token or secret in a response. An unexpected exception becomes a 500 and only its class name is logged; request body reads bounded to 8 KB |
+| Security | **Authentication:** OAuth2 bearer JWTs verified locally (Nimbus). HMAC mode (HS256, secret of at least 32 bytes) is for development and tests; JWKS mode (RS256 or ES256, https URL only) is the production mode. Exact `iss`, `aud`, `exp`, `iat` and `sub`; 60 s skew; one `Authorization` header only; tokens over 16 KB rejected unparsed; no "auth off" mode. **Authorization:** `AccessPolicy` is the only grant table; `SecuredWaitlistService` enforces it before every domain call (default deny; public allow-list is exactly `GET /v1/health` and `GET /v1/openapi.yaml`); identity is the token `sub` only. **Logging:** one sanitized decision line per call (subject, operation, target, outcome); never the token, header, secret or claims. **Deployment:** non-root (uid 10001); binds loopback unless `BIND_ADDRESS` is set (the image sets `0.0.0.0` for the container); credentials only via environment, `.env` git-ignored, Compose refuses to start without `POSTGRES_PASSWORD` and the `AUTH_*` variables. **Gaps:** plain HTTP (TLS terminates at the ingress, security-design SD10); no rate limiting, token revocation or machine clients; development tokens only until a production identity provider is chosen (O1); learner ids may contain inner control characters (logs are sanitized; O6); the JDK server answers a malformed URI such as `%zz` with its own HTML 400 before the application runs (accepted, security-design 5.5) |
+| Observability | `System.Logger`: access decisions at INFO (denials, mutations) and DEBUG (snapshot reads), token rejection reason at DEBUG (sanitized), DEBUG on promotion, WARNING on a skipped lookup, ERROR on unhandled request errors (class name only); startup prints the auth mode, issuer and store. `/v1/health` liveness only, static body. No metrics, no request ids yet |
+| Configuration | Environment variables only (see `WaitlistApiApplication` javadoc), validated at startup with messages that name the variable and never the value. Auth: `AUTH_ISSUER`, `AUTH_AUDIENCE` (required), exactly one of `AUTH_JWKS_URL` or `AUTH_HMAC_SECRET`, optional `AUTH_ROLES_CLAIM` (claim name or JSON Pointer, default `roles`). Compose requires the `AUTH_*` variables for every command, including the test profile |
 | Performance | Operations are O(P) typically; promotion scans the waitlist (O(W) worst case); pool size via `DB_POOL_SIZE`. A hot single offering serializes on its lock by design |
 | Packaging | Multi-stage Dockerfile, shaded jar with `ServicesResourceTransformer` (JDBC driver registration), JRE-only runtime image, `-XX:MaxRAMPercentage=75` |
-| Testing | One abstract behavioral suite x two implementations, HTTP integration tests, OpenAPI-vs-code contract test, containerized test profile with a throwaway database |
+| Testing | One abstract behavioral suite x two implementations, model-based property tests (jqwik) on both stores, PostgreSQL integration tests, security unit tests, HTTP tests with real signed tokens in which every exchange is validated against `openapi.yaml`, JaCoCo report (no gate yet), containerized test profile with a throwaway database. Not built yet: ArchUnit rules (T-06), end-to-end suite (T-07), coverage and mutation gates (T-08); see [test-strategy.md](test-strategy.md). CI runs the suite on every PR ([cicd.md](cicd.md)) |
 | AI governance | Every AI-assisted step recorded in `ai-use-log.md` with accept/edit/reject and verification evidence |
 
 ## 21. Guidance Per Role
 | Role | Start here | Rules of thumb |
 |---|---|---|
 | Developer | `service` / `persistence` classes and the abstract test | Add a shared test first; it must pass on both implementations. Never put policy in the HTTP layer |
-| API consumer | `/v1/openapi.yaml` | Read the body `status`, not only the HTTP code; 409/404/422 are expected outcomes |
+| API consumer | `/v1/openapi.yaml` | Send a bearer token; read the body `status`, not only the HTTP code; 409/404/422 are expected outcomes; 401 means no valid token, 403 means a valid token without the right role or target |
 | Reviewer | `design-spec.md` section 10 and section 20 here | Check lock/transaction scope, failure atomicity, spec-to-code agreement |
-| Operator | `docker-compose.yml`, README | Set `POSTGRES_PASSWORD`; the offering definition cannot be changed by editing env vars alone (startup check) |
-| Tester | `docker compose --profile test run --rm tests` | Uses a throwaway database; never point `TEST_DATABASE_URL` at real data (tests TRUNCATE) |
+| Operator | `docker-compose.yml`, README | Set `POSTGRES_PASSWORD` and the `AUTH_*` variables (a random `AUTH_HMAC_SECRET` for development; `AUTH_JWKS_URL` in production, never both); the offering definition cannot be changed by editing env vars alone (startup check) |
+| Tester | `docker compose --profile test run --rm tests` | Needs `.env` with the `AUTH_*` variables; uses a throwaway database; never point `TEST_DATABASE_URL` at real data (tests TRUNCATE); a skipped PostgreSQL test counts as a failure |
 | Product owner | Sections 5, 7, 13 | Policy is fixed by design; changes are roadmap items |
 
 ## 22. Status-at-a-Glance
 | Area | Status | Evidence |
 |---|---|---|
-| Domain behavior (F1-F7) | Done | Shared suite passes on both implementations |
-| HTTP API and contract (F8) | Done | 5 HTTP tests incl. contract-vs-code check; manual curl smoke |
-| PostgreSQL (F9) | Done | 20 tests against postgres:16; restart persistence verified manually |
-| Docker (F10) | Done | Image built; compose stack ran; containerized tests green |
-| Authentication / RBAC | Designed, not implemented | security-design.md; tasks S1-01 to S1-09 |
-| Code review / simplify passes | Not done | Planned |
-| Migration tooling, metrics, notifications | Not started | Roadmap |
+| Domain behavior (F1-F7) | Done | Shared suite passes on both implementations (21 + 20 tests) and as 10 property runs against a reference model |
+| HTTP API and contract (F8) | Done | 35 HTTP tests and 8 contract tests; every exchange validated against `openapi.yaml`; `ContractCoverageTest` produces every documented response |
+| PostgreSQL (F9) | Done | 20 shared tests plus 10 persistence tests against postgres:16 (restart, drift, migration, two-instance bursts, outage, backstop) |
+| Docker (F10) | Done | Image builds (`docker compose build api`); compose stack and containerized tests green; CI builds the image and smoke-tests it |
+| Authentication / RBAC (F12) | Done (S1-01 to S1-07) | 233 security unit tests, HTTP tests for every role, ordering and path-segment case. Open: production identity provider (O1), S1-08 review fixes tracked in implementation/README.md |
+| Learner self-status (S1-10) | Not started | Waits for owner action O2 |
+| Architecture rules, end-to-end suite, coverage and mutation gates | Not started | T-06, T-07, T-08 (JaCoCo is a report only) |
+| Code review / simplify passes | Partly done | Reviewer agent on the careful S1 and T tasks; no `/simplify` pass yet |
+| Migration tooling, metrics, notifications | Not started | Roadmap (H2) |
 
 ## 23. Change Record
 | Date | Change |
 |---|---|
+| 2026-12-12 | Synced with the implemented authentication and authorization layer (S1-01 to S1-07) and test layers T-01 to T-05: scope, components, flows, contracts, endpoints with roles, cross-cutting concerns, status and test counts (411 tests, from a real run) |
 | 2026-12-12 | Added security design (RBAC + ownership) and the implementation handbook; docs only |
 | 2026-12-12 | Linked the production-grade target architecture (docs only; no code change) |
 | 2026-12-12 | Initial architecture document covering the in-memory core, HTTP/OpenAPI layer, PostgreSQL layer, and Docker packaging |

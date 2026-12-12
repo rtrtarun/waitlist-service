@@ -1,6 +1,6 @@
 # Test Strategy: Course Waitlist Service
 
-Status: **Designed.** Implemented by milestone T in `docs/implementation/README.md` (tasks T-01 to T-10). Security tests are specified in `security-design.md` section 10 and built by milestone S1; this document places them in the overall plan and does not repeat them.
+Status: **In progress.** Designed here and built by milestone T in `docs/implementation/README.md` (tasks T-01 to T-10): T-01 to T-05 are built; T-06 (architecture rules), T-07 (end-to-end), T-08 (gates) and T-10 (docs sync) are not. Security tests are specified in `security-design.md` section 10 and built by milestone S1; this document places them in the overall plan and does not repeat them.
 
 ## 1. Goals
 - Prove every domain invariant and every PDF acceptance criterion at the cheapest level that can prove it, then prove the same journeys once more against the built Docker image.
@@ -8,17 +8,18 @@ Status: **Designed.** Implemented by milestone T in `docs/implementation/README.
 - Make the suite trustworthy: no sleeps, no shared state between tests, no skipped PostgreSQL tests, and measured coverage and mutation scores.
 - Tests are an assessment deliverable ("focused automated tests"), so this milestone carries none of the scope risk of the extra layers (submission.md section 4).
 
-## 2. Current state (verified 2026-12-12, 55 tests)
+## 2. Current state (411 tests, `Failures: 0, Errors: 0, Skipped: 0`; real run on master at the S1-09 docs sync)
 | Level | What exists | Gap |
 |---|---|---|
-| Unit | `AccessPolicyTest` (9) | Records, status mapping, JSON encoding, path decoding, configuration parsing and the demo CLI have no direct tests |
-| Domain behaviour | Abstract `CourseOfferingServiceTest`, 20 tests, run on both stores; +1 in-memory directory-failure test | Example-based only; no generated sequences |
-| PostgreSQL integration | The 20 shared tests on a real database | Nothing specific to persistence: restart, definition drift, migration, two API instances, store failure |
-| HTTP integration | `WaitlistHttpApiTest` (5), real in-process server | Responses are not checked against the OpenAPI schemas |
-| Contract | One test: every route, status and enum value appears in `openapi.yaml` | Presence only; no schema validation of real responses |
-| Architecture | None | Layering and rule 2 are enforced by review only |
-| End-to-end | Manual `curl` smoke in `verify` | No automated black-box test of the built image |
-| Quality measures | None | No coverage or mutation figures |
+| Unit | `model` records (22), `HttpStatusMapper` (12), `Json` (18), path decoding (5), `AppConfig` (16), demo CLI (1); security: `AccessPolicyTest` (10), `RoleTest` (11), `LogSanitizerTest` (13), `JwtTokenVerifierTest` (133), `DevTokenCliTest` (39), `SecuredWaitlistServiceTest` (27) | None known against 6.1 |
+| Domain behaviour | Abstract `CourseOfferingServiceTest`, 20 tests, run on both stores; +1 in-memory directory-failure test (21 + 20) | Example-based; the property level below adds generated sequences |
+| Property | 5 jqwik properties on each store (in-memory 1,000 tries, PostgreSQL 100) against `ReferenceOffering` (T-03) | Sequential only; concurrency is covered by the shared suite, T-04 and (later) T-07 |
+| PostgreSQL integration | `PostgresPersistenceTest` (10): restart, definition drift, migration, two-instance bursts, store unavailable, key backstop (T-04) | Uses the Compose `testdb`; Testcontainers is H2-06 |
+| HTTP integration | `WaitlistHttpApiTest` (35), real in-process server with real signed tokens, every exchange validated against `openapi.yaml` | End-to-end against the built image is T-07 |
+| Contract | `ContractCoverageTest` (8): spec validity, examples, negative self-test, every documented (method, path, status) produced by a scenario (T-05) | None known |
+| Architecture | None | T-06: layering and rule 2 are enforced by review only |
+| End-to-end | Manual `curl` smoke in `verify`; CI smoke on the built image | T-07: no automated black-box suite of two API instances |
+| Quality measures | JaCoCo report (line 91.6%, branch 91.5%); no gate | T-08: gates and PIT mutation |
 
 ## 3. Test levels
 | Level | Proves | Runs against | Naming and place | Runner | Task |
@@ -71,9 +72,9 @@ Concurrency is not a separate level. It is proven at three depths: the shared su
 ### 6.2 Property and model-based (T-03)
 - Library: jqwik (JUnit Platform engine, test scope).
 - A test-only `ReferenceOffering` re-implements the design-spec rules in the most obvious way: plain lists, no lock, no optimisation. It is the oracle.
-- Generator: capacity 1 to 4, a prerequisite set of 0 to 2 courses, 3 to 8 learner ids, and sequences of 1 to 60 actions: register learner (eligible or not), update completed courses, remove learner, enroll, drop.
+- Generator: capacity 1 to 4, a prerequisite set of 0 to 2 courses (most scenarios have 1 to 2, because with none everyone is always eligible and nobody can be skipped), 3 to 8 learner ids, and sequences of 1 to 60 actions: register learner (eligible or not), update completed courses, remove learner, enroll, drop.
 - After every action, the store's result (status and position) equals the reference's result, and the store's snapshot equals the reference's snapshot. `assertInvariants` also holds.
-- Extra properties: an action with an invalid id never changes the snapshot; a waitlist drop never changes the enrolled list; enroll after drop of the same learner puts them at the tail.
+- Five properties in all: the oracle comparison above; skip-and-retain aimed directly (a full offering with a queue, then revokes, re-grants, drops and enrolls: after every drop the skipped learners are exactly those ahead of the promoted one and keep their order); an action with an invalid id never changes the snapshot; a waitlist drop never changes the enrolled list; enroll after drop of the same learner puts them at the tail. The generator-health checks (jqwik statistics coverage) gate that promotion and skip-and-retain actually occur, so a generator that stops reaching them fails.
 - Runs on both stores through an abstract class, like the shared suite: 1,000 tries in memory and 100 on PostgreSQL (truncate per try with `@BeforeTry`).
 - jqwik's failure database goes to `target/` (`jqwik.database = target/jqwik-database` in `junit-platform.properties`), so nothing is written to the source tree.
 
@@ -185,4 +186,3 @@ The script exits non-zero on the first failing phase and always removes its own 
 | Browser or UI tests | No UI |
 | Chaos and fault injection beyond "store unavailable" | Single database, no network partitions to model at this size |
 | Load-test gates | No latency target in the brief (T-09 records figures only) |
-| CI pipeline | No git remote (owner action O4). The commands above are the pipeline, and a CI job runs them unchanged |

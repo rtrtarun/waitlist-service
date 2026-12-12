@@ -3,7 +3,7 @@
 Companion to [architecture.md](architecture.md), which describes what is built and verified today. This document maps the production-grade backend checklist onto the waitlist service: the target design, the current state per item, the gap, and the migration path. Nothing here changes the code; status is stated as of the current repository.
 
 ## 1. How to read this document
-- **Current** = verified in the repository (46 tests passing in Docker).
+- **Current** = verified in the repository (411 tests passing in Docker, from a real run at the S1-09 docs sync; breakdown in architecture.md section 12).
 - **Target** = what the checklist asks for, applied to this domain.
 - **Gap** = what stands between them. "None" means already satisfied.
 - The domain rules (eligibility, FIFO, skip-and-retain, atomic drop+promote) are fixed and carry over unchanged. Only the technology around them changes.
@@ -57,7 +57,7 @@ Domain-specific persistence rules that must survive the migration: one row per l
 | Checklist item | Current | Target | Gap / priority |
 |---|---|---|---|
 | Input validation | Manual: IDs checked in the service before any lock or DB access; records validate in constructors | Bean Validation on request DTOs (`@Valid`, `@NotBlank`, `@Size`, `@Pattern` for no leading/trailing whitespace), with the domain check retained as defense in depth | Add. Medium |
-| Error handling | Domain failures are statuses; unexpected errors give a generic `{"error":{code,message}}` 500, no stack traces | `@RestControllerAdvice` returning RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`, `instance`, plus domain `code`); keep status-in-body for domain outcomes | Adopt Problem Details shape. High |
+| Error handling | **Done in the current stack** (S1-04): every non-domain error is RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`, `code`) with fixed detail text and no stack traces; domain outcomes keep status-in-body | `@RestControllerAdvice` returning the same shape, plus `instance`; keep status-in-body for domain outcomes | Port to the framework only. Low |
 | Pagination | **None.** `GET /v1/offering` returns the whole waitlist | `GET /api/v1/offerings/{id}/waitlist?page&size&sort` with an enforced max page size; a counts-only summary endpoint | Real risk for large waitlists. High |
 | Versioning and contracts | `/v1/...`; hand-maintained OpenAPI served at `/v1/openapi.yaml`; contract test keeps it honest | Springdoc generates the spec and Swagger UI from controllers; keep the contract test (compare generated vs committed spec in CI) | Adopt with the framework. Medium |
 | Rate limiting and idempotency | None. Enroll is naturally safe to repeat (409, no duplicate rows) | Rate limit at the gateway (or Bucket4j); accept an `Idempotency-Key` header on `PUT` enroll / `DELETE` drop and replay the stored response for the same key | Add for clients with retries. Medium |
@@ -65,7 +65,7 @@ Domain-specific persistence rules that must survive the migration: one row per l
 ## 6. Layer 4: Security
 | Checklist item | Current | Target | Gap / priority |
 |---|---|---|---|
-| AuthN/AuthZ | **None yet; designed** in [security-design.md](security-design.md) (bearer JWT, RBAC + ownership; tasks S1). `PUT /v1/learners/{id}` is open until then | Spring Security resource server (OAuth2/OIDC JWT). Roles: `LEARNER` (act only on own `learnerId` from the token subject), `REGISTRAR` (drop on behalf, view waitlist), `ADMIN` (learner data); remove the open learner endpoint in favor of an upstream identity/transcript source | Highest-priority gap. Critical |
+| AuthN/AuthZ | **Done** (S1-01 to S1-07, per [security-design.md](security-design.md)): bearer JWTs verified locally with Nimbus (HS256 for development, RS256 or ES256 from an https JWKS URL for production), no "auth off" mode; RBAC + ownership in `AccessPolicy`, enforced by `SecuredWaitlistService`; `LEARNER` acts only on the token `sub`, `REGISTRAR` on any learner and reads the snapshot, `ADMIN` also manages learners (`PUT /v1/learners/{id}` is ADMIN only) | Spring Security resource server (OAuth2/OIDC JWT) with the same roles; replace the learner endpoint with an upstream identity/transcript source | Remaining: choose the production identity provider and set `AUTH_JWKS_URL` (owner action O1); JWKS mode is unit-tested with an in-memory key source, not against a real provider. Rate limiting and revocation stay at the gateway or provider. Medium |
 | Secrets | Env vars only, never logged, `.env` ignored, Compose requires the password | Secret manager / Kubernetes secrets / Vault injected at runtime; separate DB roles (migration owner vs app user with DML only) | Add least-privilege DB role. Medium |
 | Network and transport | Plain HTTP; no CORS config; parameterized queries everywhere (`PreparedStatement`) | TLS at ingress (or in-app), strict CORS allow-list, security headers, parameterized queries retained | Add TLS and CORS. High |
 
@@ -74,16 +74,16 @@ Domain-specific persistence rules that must survive the migration: one row per l
 |---|---|---|---|
 | Health and metrics | `/v1/health` liveness only | Actuator `/actuator/health/liveness` and `/readiness` (readiness includes DB), Prometheus metrics: enroll/drop counts by status, promotions, skipped-learner count, lock wait time, pool usage | Add readiness + metrics. High |
 | Logging and tracing | `System.Logger` plain text | JSON logs (Logback + Logstash encoder) with `traceId`/`spanId` and `offeringId`/`learnerId` as fields; Micrometer Tracing + OpenTelemetry | Add. Medium |
-| Testing pyramid | JUnit 5; abstract behavioral suite on both implementations; HTTP and contract tests; real PostgreSQL via Compose test profile | Keep unit/behavioral suite; Mockito only at true boundaries; replace the Compose-based DB tests with Testcontainers so CI needs only Docker; add a high-contention concurrency test against PostgreSQL | Swap to Testcontainers. Medium |
+| Testing pyramid | JUnit 5; abstract behavioral suite on both implementations; jqwik property tests against a reference model on both stores; PostgreSQL integration tests (restart, drift, migration, two-instance bursts, outage); security unit tests; HTTP tests with every exchange validated against the OpenAPI file; real PostgreSQL via Compose test profile; JaCoCo report; CI on every PR (not yet built: ArchUnit, end-to-end, coverage and mutation gates, T-06 to T-08) | Keep unit/behavioral suite; Mockito only at true boundaries; replace the Compose-based DB tests with Testcontainers so CI needs only Docker; add a high-contention concurrency test against PostgreSQL | Swap to Testcontainers. Medium |
 | Containerization | Multi-stage build, JRE-only image, non-root user, `-XX:MaxRAMPercentage=75` | Distroless or Alpine JRE (or Cloud Native Buildpacks), read-only root filesystem, container health probe against readiness, SBOM/image scan in CI | Minor hardening. Low |
 
 ## 8. Migration path
 Order is by risk reduction per unit of work. Each step keeps the abstract behavioral suite green on both implementations.
 
 **Incremental path (no framework change)**
-1. Authentication and authorization per security-design.md (tasks S1-01 to S1-09; critical gap). The remaining steps are tasks H2-01 to H2-08 in implementation/README.md.
+1. Authentication and authorization per security-design.md (tasks S1-01 to S1-09): implemented (S1-01 to S1-07), review and docs tasks tracked in implementation/README.md. The remaining steps are tasks H2-01 to H2-08 there.
 2. Pagination on the waitlist, counts-only snapshot.
-3. RFC 9457 error bodies; readiness probe with a DB check; Prometheus-style metrics.
+3. RFC 9457 error bodies (done, S1-04); readiness probe with a DB check; Prometheus-style metrics.
 4. Flyway baseline from the current `schema.sql`; audit columns.
 5. JSON logging with trace ids; Hikari leak detection and pool metrics.
 6. Testcontainers replacing the Compose test database.
