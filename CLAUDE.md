@@ -3,7 +3,9 @@
 Task: see docs/01-problem-statement.md. Guide: docs/02-understanding-guide.md.
 
 ## Stack (no starter supplied -> minimal fallback)
-- Java 21, Maven, JUnit 5. Plain Java only: NO Spring, NO database, NO frontend (out of scope).
+- Java 21, Maven, JUnit 5. No Spring/ORM/frontend. Scope extended by the owner: JDK-only HTTP API (OpenAPI at src/main/resources/openapi/openapi.yaml), PostgreSQL (JDBC + HikariCP), Docker. The in-memory store remains the reference implementation.
+- Run everything: `docker compose --profile test run --rm tests` (no local JDK needed). Run app: `docker compose up -d --build`.
+- New behavior = new test in the abstract CourseOfferingServiceTest (must pass on both implementations); keep openapi.yaml and HttpStatusMapper in sync (a contract test enforces it). Architecture: docs/architecture.md.
 - In-memory store; one `ReentrantLock` per `InMemoryCourseOfferingService` (not `synchronized`: avoids virtual-thread pinning, explicit scope); `ConcurrentHashMap` inside `InMemoryLearnerDirectory`; state in `SequencedSet` backed by `LinkedHashSet`.
 - Package: `com.assessment.waitlist`. Tests mirror the package under `src/test/java`.
 

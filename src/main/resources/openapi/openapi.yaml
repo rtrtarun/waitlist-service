@@ -1,0 +1,281 @@
+openapi: 3.0.3
+info:
+  title: Course Offering Waitlist API
+  version: 1.0.0
+  description: >
+    Enrollment, drop and FIFO waitlist promotion for a single course offering.
+    Eligibility policy: a learner must have completed all offering prerequisites.
+    Ineligible learners are rejected on enroll (never waitlisted). At promotion time an
+    ineligible waitlisted learner is skipped but keeps their queue position.
+    Domain outcomes are returned as status codes in the body; every non-success outcome
+    leaves state unchanged.
+servers:
+  - url: http://localhost:8080
+tags:
+  - name: Enrollment
+  - name: Offering
+  - name: Learners
+    description: Setup/test support for the in-memory learner directory.
+  - name: Ops
+paths:
+  /v1/offering:
+    get:
+      tags: [Offering]
+      operationId: getOffering
+      summary: Point-in-time snapshot of enrolled learners, waitlist and free seats
+      responses:
+        '200':
+          description: Snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OfferingSnapshot'
+  /v1/offering/enrollments/{learnerId}:
+    parameters:
+      - $ref: '#/components/parameters/LearnerId'
+    put:
+      tags: [Enrollment]
+      operationId: enroll
+      summary: Enroll the learner, or join the FIFO waitlist when the offering is full
+      description: >
+        Not idempotent in status terms: a repeat request returns 409 and creates no duplicate record.
+      responses:
+        '201':
+          description: ENROLLED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrollResult'
+        '202':
+          description: WAITLISTED (offering full; waitlistPosition is 1-based)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrollResult'
+        '400':
+          description: INVALID_REQUEST (blank or untrimmed learnerId)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrollResult'
+        '404':
+          description: LEARNER_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrollResult'
+        '409':
+          description: ALREADY_ENROLLED or ALREADY_WAITLISTED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrollResult'
+        '422':
+          description: PREREQUISITE_NOT_MET (missingPrerequisites lists the gaps)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrollResult'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Enrollment]
+      operationId: drop
+      summary: Drop an enrolled learner (promotes the earliest eligible waitlisted learner) or leave the waitlist
+      responses:
+        '200':
+          description: DROPPED (promotedLearnerId may be null) or REMOVED_FROM_WAITLIST
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DropResult'
+        '400':
+          description: INVALID_REQUEST
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DropResult'
+        '404':
+          description: NOT_ENROLLED (unknown or already dropped); state unchanged
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DropResult'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /v1/learners/{learnerId}:
+    parameters:
+      - $ref: '#/components/parameters/LearnerId'
+    put:
+      tags: [Learners]
+      operationId: putLearner
+      summary: Register or replace a learner's completed courses (setup/test support)
+      parameters:
+        - name: completedCourses
+          in: query
+          required: false
+          description: Comma-separated completed course ids; omitted means none.
+          schema:
+            type: string
+            example: CS101,MATH100
+      responses:
+        '200':
+          description: Learner stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Learner'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /v1/health:
+    get:
+      tags: [Ops]
+      operationId: health
+      summary: Liveness probe
+      responses:
+        '200':
+          description: Service is up
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [UP]
+  /v1/openapi.yaml:
+    get:
+      tags: [Ops]
+      operationId: getContract
+      summary: This contract
+      responses:
+        '200':
+          description: OpenAPI document
+          content:
+            application/yaml:
+              schema:
+                type: string
+components:
+  parameters:
+    LearnerId:
+      name: learnerId
+      in: path
+      required: true
+      description: Non-blank identifier with no leading or trailing whitespace (URL-encoded).
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: Invalid input
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalError:
+      description: Unexpected server error (no state is changed by the failed request)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    EnrollStatus:
+      type: string
+      enum:
+        - ENROLLED
+        - WAITLISTED
+        - ALREADY_ENROLLED
+        - ALREADY_WAITLISTED
+        - PREREQUISITE_NOT_MET
+        - LEARNER_NOT_FOUND
+        - INVALID_REQUEST
+    DropStatus:
+      type: string
+      enum:
+        - DROPPED
+        - REMOVED_FROM_WAITLIST
+        - NOT_ENROLLED
+        - INVALID_REQUEST
+    EnrollResult:
+      type: object
+      required: [status, learnerId, waitlistPosition, missingPrerequisites, reason]
+      properties:
+        status:
+          $ref: '#/components/schemas/EnrollStatus'
+        learnerId:
+          type: string
+        waitlistPosition:
+          type: integer
+          nullable: true
+          minimum: 1
+          description: 1-based; set for WAITLISTED and ALREADY_WAITLISTED.
+        missingPrerequisites:
+          type: array
+          items:
+            type: string
+        reason:
+          type: string
+    DropResult:
+      type: object
+      required: [status, learnerId, promotedLearnerId, skippedLearnerIds, reason]
+      properties:
+        status:
+          $ref: '#/components/schemas/DropStatus'
+        learnerId:
+          type: string
+        promotedLearnerId:
+          type: string
+          nullable: true
+        skippedLearnerIds:
+          type: array
+          description: Ineligible waitlisted learners passed over, still in their original positions.
+          items:
+            type: string
+        reason:
+          type: string
+    OfferingSnapshot:
+      type: object
+      required: [offeringId, capacity, availableSeats, enrolledIds, waitlistIds]
+      properties:
+        offeringId:
+          type: string
+        capacity:
+          type: integer
+          minimum: 1
+        availableSeats:
+          type: integer
+          minimum: 0
+        enrolledIds:
+          type: array
+          items:
+            type: string
+        waitlistIds:
+          type: array
+          description: Head of the array is first in line.
+          items:
+            type: string
+    Learner:
+      type: object
+      required: [learnerId, completedCourses]
+      properties:
+        learnerId:
+          type: string
+        completedCourses:
+          type: array
+          items:
+            type: string
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: BAD_REQUEST
+            message:
+              type: string

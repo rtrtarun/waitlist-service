@@ -1,0 +1,287 @@
+package com.assessment.waitlist.persistence;
+
+import com.assessment.waitlist.api.CourseOfferingService;
+import com.assessment.waitlist.model.DropResult;
+import com.assessment.waitlist.model.DropStatus;
+import com.assessment.waitlist.model.EnrollResult;
+import com.assessment.waitlist.model.EnrollStatus;
+import com.assessment.waitlist.model.Learner;
+import com.assessment.waitlist.model.OfferingConfig;
+import com.assessment.waitlist.model.OfferingSnapshot;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import javax.sql.DataSource;
+
+/**
+ * PostgreSQL implementation of the offering service. Every operation is one transaction that first takes
+ * {@code SELECT ... FOR UPDATE} on the offering row, serializing writers per offering across all nodes
+ * (the distributed equivalent of the in-memory ReentrantLock). Uniqueness and enrolled/waitlisted
+ * disjointness are enforced by the (offering_id, learner_id) primary key on a single registrations table.
+ *
+ * Policy is identical to the in-memory service. One difference: a database error while evaluating a
+ * waitlisted candidate aborts the whole drop (rolled back, seat not lost) instead of skipping the candidate.
+ */
+public final class PostgresCourseOfferingService implements CourseOfferingService {
+    private final DataSource ds;
+    private final OfferingConfig config;
+    private final PostgresLearnerDirectory learners;
+
+    public PostgresCourseOfferingService(DataSource ds, OfferingConfig config, PostgresLearnerDirectory learners) {
+        this.ds = Objects.requireNonNull(ds);
+        this.config = Objects.requireNonNull(config);
+        this.learners = Objects.requireNonNull(learners);
+        ensureOffering();
+    }
+
+    @Override
+    public EnrollResult enroll(String learnerId) {
+        if (!isValidId(learnerId)) {
+            return new EnrollResult(EnrollStatus.INVALID_REQUEST, learnerId, Optional.empty(), Set.of(),
+                    "learnerId must be non-blank with no leading/trailing whitespace.");
+        }
+        return inTransaction("enroll", c -> doEnroll(c, learnerId));
+    }
+
+    @Override
+    public DropResult drop(String learnerId) {
+        if (!isValidId(learnerId)) {
+            return new DropResult(DropStatus.INVALID_REQUEST, learnerId, Optional.empty(), List.of(),
+                    "learnerId must be non-blank with no leading/trailing whitespace.");
+        }
+        return inTransaction("drop", c -> doDrop(c, learnerId));
+    }
+
+    @Override
+    public OfferingSnapshot getSnapshot() {
+        return inTransaction("getSnapshot", c -> {
+            List<String> enrolled = ids(c, "ENROLLED", "enrolled_seq");
+            List<String> waitlist = ids(c, "WAITLISTED", "queue_seq");
+            return new OfferingSnapshot(config.offeringId(), config.capacity(), enrolled, waitlist,
+                    config.capacity() - enrolled.size());
+        });
+    }
+
+    // ---- operations (run inside a transaction holding the offering row lock) ----
+
+    private EnrollResult doEnroll(Connection c, String id) throws SQLException {
+        Optional<String> state = stateOf(c, id);
+        if (state.isPresent()) {
+            if (state.get().equals("ENROLLED")) {
+                return new EnrollResult(EnrollStatus.ALREADY_ENROLLED, id, Optional.empty(), Set.of(),
+                        "Learner is already enrolled.");
+            }
+            return new EnrollResult(EnrollStatus.ALREADY_WAITLISTED, id, Optional.of(waitlistPosition(c, id)),
+                    Set.of(), "Learner is already on the waitlist.");
+        }
+        Optional<Learner> learner = learners.find(c, id);
+        if (learner.isEmpty()) {
+            return new EnrollResult(EnrollStatus.LEARNER_NOT_FOUND, id, Optional.empty(), Set.of(),
+                    "Learner is not registered.");
+        }
+        Set<String> missing = new TreeSet<>(config.prerequisites());
+        missing.removeAll(learner.get().completedCourses());
+        if (!missing.isEmpty()) {
+            return new EnrollResult(EnrollStatus.PREREQUISITE_NOT_MET, id, Optional.empty(), missing,
+                    "Missing prerequisites: " + missing);
+        }
+        if (count(c, "ENROLLED") < config.capacity()) {
+            update(c, "INSERT INTO registrations (offering_id, learner_id, state, enrolled_seq) "
+                    + "VALUES (?, ?, 'ENROLLED', nextval('registration_seq'))", config.offeringId(), id);
+            return new EnrollResult(EnrollStatus.ENROLLED, id, Optional.empty(), Set.of(), "Enrolled.");
+        }
+        update(c, "INSERT INTO registrations (offering_id, learner_id, state) VALUES (?, ?, 'WAITLISTED')",
+                config.offeringId(), id);
+        return new EnrollResult(EnrollStatus.WAITLISTED, id, Optional.of(waitlistPosition(c, id)), Set.of(),
+                "Offering is full; added to waitlist.");
+    }
+
+    private DropResult doDrop(Connection c, String id) throws SQLException {
+        if (update(c, "DELETE FROM registrations WHERE offering_id = ? AND learner_id = ? AND state = 'ENROLLED'",
+                config.offeringId(), id) == 1) {
+            return promote(c, id);
+        }
+        if (update(c, "DELETE FROM registrations WHERE offering_id = ? AND learner_id = ? AND state = 'WAITLISTED'",
+                config.offeringId(), id) == 1) {
+            return new DropResult(DropStatus.REMOVED_FROM_WAITLIST, id, Optional.empty(), List.of(),
+                    "Removed from waitlist; no seat opened.");
+        }
+        return new DropResult(DropStatus.NOT_ENROLLED, id, Optional.empty(), List.of(),
+                "Learner is neither enrolled nor waitlisted.");
+    }
+
+    /** Scans the waitlist in queue order; first live-eligible learner is promoted, ineligible ones are left in place. */
+    private DropResult promote(Connection c, String droppedId) throws SQLException {
+        List<String> skipped = new ArrayList<>();
+        String promoted = null;
+        String sql = "SELECT r.learner_id, l.completed_courses FROM registrations r "
+                + "LEFT JOIN learners l ON l.learner_id = r.learner_id "
+                + "WHERE r.offering_id = ? AND r.state = 'WAITLISTED' ORDER BY r.queue_seq";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, config.offeringId());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String candidate = rs.getString(1);
+                    java.sql.Array completedArray = rs.getArray(2); // null when the learner row no longer exists
+                    boolean eligible = completedArray != null
+                            && PostgresLearnerDirectory.toSet(completedArray).containsAll(config.prerequisites());
+                    if (eligible) {
+                        promoted = candidate;
+                        break;
+                    }
+                    skipped.add(candidate);
+                }
+            }
+        }
+        if (promoted != null) {
+            update(c, "UPDATE registrations SET state = 'ENROLLED', enrolled_seq = nextval('registration_seq') "
+                    + "WHERE offering_id = ? AND learner_id = ?", config.offeringId(), promoted);
+        }
+        String reason = promoted != null
+                ? "Dropped; promoted " + promoted + "."
+                : "Dropped; no eligible waitlisted learner to promote.";
+        return new DropResult(DropStatus.DROPPED, droppedId, Optional.ofNullable(promoted), skipped, reason);
+    }
+
+    // ---- helpers ----
+
+    @FunctionalInterface
+    private interface TxWork<T> {
+        T run(Connection c) throws SQLException;
+    }
+
+    private <T> T inTransaction(String name, TxWork<T> work) {
+        try (Connection c = ds.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                lockOffering(c);
+                T result = work.run(c);
+                c.commit();
+                return result;
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new OfferingStoreException(name + " failed", e);
+        }
+    }
+
+    private void lockOffering(Connection c) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT capacity FROM offerings WHERE offering_id = ? FOR UPDATE")) {
+            ps.setString(1, config.offeringId());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new IllegalStateException("Offering row missing: " + config.offeringId());
+                }
+            }
+        }
+    }
+
+    /** Creates the offering row if absent and fails fast if the stored definition differs from the configured one. */
+    private void ensureOffering() {
+        try (Connection c = ds.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                try (PreparedStatement ps = c.prepareStatement(
+                        "INSERT INTO offerings (offering_id, capacity, prerequisites) VALUES (?, ?, ?) "
+                                + "ON CONFLICT (offering_id) DO NOTHING")) {
+                    ps.setString(1, config.offeringId());
+                    ps.setInt(2, config.capacity());
+                    ps.setArray(3, c.createArrayOf("text", config.prerequisites().toArray(new String[0])));
+                    ps.executeUpdate();
+                }
+                try (PreparedStatement ps = c.prepareStatement(
+                        "SELECT capacity, prerequisites FROM offerings WHERE offering_id = ?")) {
+                    ps.setString(1, config.offeringId());
+                    try (ResultSet rs = ps.executeQuery()) {
+                        rs.next();
+                        Set<String> stored = PostgresLearnerDirectory.toSet(rs.getArray(2));
+                        if (rs.getInt(1) != config.capacity() || !stored.equals(config.prerequisites())) {
+                            throw new IllegalStateException("Stored definition of offering " + config.offeringId()
+                                    + " differs from configuration (capacity/prerequisites); refusing to start.");
+                        }
+                    }
+                }
+                c.commit();
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new OfferingStoreException("Cannot initialise offering", e);
+        }
+    }
+
+    private Optional<String> stateOf(Connection c, String id) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT state FROM registrations WHERE offering_id = ? AND learner_id = ?")) {
+            ps.setString(1, config.offeringId());
+            ps.setString(2, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(rs.getString(1)) : Optional.empty();
+            }
+        }
+    }
+
+    private int waitlistPosition(Connection c, String id) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT count(*) FROM registrations WHERE offering_id = ? AND state = 'WAITLISTED' AND queue_seq <= "
+                        + "(SELECT queue_seq FROM registrations WHERE offering_id = ? AND learner_id = ?)")) {
+            ps.setString(1, config.offeringId());
+            ps.setString(2, config.offeringId());
+            ps.setString(3, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    private int count(Connection c, String state) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT count(*) FROM registrations WHERE offering_id = ? AND state = ?")) {
+            ps.setString(1, config.offeringId());
+            ps.setString(2, state);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    private List<String> ids(Connection c, String state, String orderColumn) throws SQLException {
+        List<String> out = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT learner_id FROM registrations WHERE offering_id = ? AND state = ? ORDER BY " + orderColumn)) {
+            ps.setString(1, config.offeringId());
+            ps.setString(2, state);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(rs.getString(1));
+                }
+            }
+        }
+        return out;
+    }
+
+    private static int update(Connection c, String sql, String... params) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            for (int i = 0; i < params.length; i++) {
+                ps.setString(i + 1, params[i]);
+            }
+            return ps.executeUpdate();
+        }
+    }
+
+    private static boolean isValidId(String id) {
+        return id != null && !id.isBlank() && id.equals(id.strip());
+    }
+}

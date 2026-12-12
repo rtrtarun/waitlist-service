@@ -1,0 +1,66 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: waitlist
+      POSTGRES_USER: waitlist
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (see .env.example)}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U waitlist -d waitlist"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: jdbc:postgresql://db:5432/waitlist
+      DB_USER: waitlist
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      OFFERING_ID: ${OFFERING_ID:-CS201}
+      CAPACITY: ${CAPACITY:-30}
+      PREREQUISITES: ${PREREQUISITES:-CS101}
+    ports:
+      - "8080:8080"
+
+  # Throwaway database for the test suite (TRUNCATEs tables), isolated from the app's db.
+  testdb:
+    profiles: ["test"]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: waitlist
+      POSTGRES_USER: waitlist
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U waitlist -d waitlist"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # docker compose --profile test run --rm tests   (full suite incl. PostgreSQL tests)
+  tests:
+    profiles: ["test"]
+    image: maven:3.9-eclipse-temurin-21
+    depends_on:
+      testdb:
+        condition: service_healthy
+    working_dir: /work
+    volumes:
+      - .:/work
+      - m2:/root/.m2
+    environment:
+      TEST_DATABASE_URL: jdbc:postgresql://testdb:5432/waitlist
+      TEST_DATABASE_USER: waitlist
+      TEST_DATABASE_PASSWORD: ${POSTGRES_PASSWORD}
+    command: mvn -B test
+
+volumes:
+  pgdata:
+  m2:

@@ -1,0 +1,140 @@
+package com.assessment.waitlist.http;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.assessment.waitlist.model.DropStatus;
+import com.assessment.waitlist.model.EnrollStatus;
+import com.assessment.waitlist.model.OfferingConfig;
+import com.assessment.waitlist.service.InMemoryCourseOfferingService;
+import com.assessment.waitlist.service.InMemoryLearnerDirectory;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Set;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class WaitlistHttpApiTest {
+    private WaitlistHttpServer server;
+    private HttpClient client;
+    private String base;
+
+    @BeforeEach
+    void start() throws IOException {
+        var directory = new InMemoryLearnerDirectory();
+        var service = new InMemoryCourseOfferingService(new OfferingConfig("CS201", 2, Set.of("CS101")), directory);
+        server = new WaitlistHttpServer(service, directory, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+        server.start();
+        client = HttpClient.newHttpClient();
+        base = "http://127.0.0.1:" + server.port();
+    }
+
+    @AfterEach
+    void stop() {
+        server.stop();
+    }
+
+    private HttpResponse<String> call(String method, String path) throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(base + path))
+                .method(method, HttpRequest.BodyPublishers.noBody()).build();
+        return client.send(req, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private void learner(String id, String courses) throws Exception {
+        assertEquals(200, call("PUT", "/v1/learners/" + id + "?completedCourses=" + courses).statusCode());
+    }
+
+    @Test
+    void enrollWaitlistDuplicateAndPromotionOverHttp() throws Exception {
+        for (String id : new String[] {"s1", "s2", "s3", "s4"}) {
+            learner(id, "CS101");
+        }
+        assertEquals(201, call("PUT", "/v1/offering/enrollments/s1").statusCode());
+        assertEquals(201, call("PUT", "/v1/offering/enrollments/s2").statusCode());
+        HttpResponse<String> waitlisted = call("PUT", "/v1/offering/enrollments/s3");
+        assertEquals(202, waitlisted.statusCode());
+        assertTrue(waitlisted.body().contains("\"waitlistPosition\":1"));
+        assertEquals(202, call("PUT", "/v1/offering/enrollments/s4").statusCode());
+
+        HttpResponse<String> dup = call("PUT", "/v1/offering/enrollments/s3");
+        assertEquals(409, dup.statusCode());
+        assertTrue(dup.body().contains("ALREADY_WAITLISTED"));
+        assertEquals(409, call("PUT", "/v1/offering/enrollments/s1").statusCode());
+
+        HttpResponse<String> drop = call("DELETE", "/v1/offering/enrollments/s1");
+        assertEquals(200, drop.statusCode());
+        assertTrue(drop.body().contains("\"promotedLearnerId\":\"s3\""));
+
+        HttpResponse<String> snap = call("GET", "/v1/offering");
+        assertEquals(200, snap.statusCode());
+        assertTrue(snap.body().contains("\"enrolledIds\":[\"s2\",\"s3\"]"));
+        assertTrue(snap.body().contains("\"waitlistIds\":[\"s4\"]"));
+        assertTrue(snap.body().contains("\"availableSeats\":0"));
+    }
+
+    @Test
+    void rejectionsAndInvalidRequests() throws Exception {
+        learner("weak", "");
+        HttpResponse<String> prereq = call("PUT", "/v1/offering/enrollments/weak");
+        assertEquals(422, prereq.statusCode());
+        assertTrue(prereq.body().contains("\"missingPrerequisites\":[\"CS101\"]"));
+
+        assertEquals(404, call("PUT", "/v1/offering/enrollments/ghost").statusCode());
+        assertEquals(400, call("PUT", "/v1/offering/enrollments/%20s1%20").statusCode());
+        assertEquals(400, call("PUT", "/v1/offering/enrollments/").statusCode());
+        assertEquals(400, call("DELETE", "/v1/offering/enrollments/%20").statusCode());
+        assertEquals(400, call("PUT", "/v1/learners/%20x").statusCode());
+    }
+
+    @Test
+    void repeatedAndUnknownDropsReturnNotFoundWithoutChangingState() throws Exception {
+        learner("s1", "CS101");
+        assertEquals(201, call("PUT", "/v1/offering/enrollments/s1").statusCode());
+        assertEquals(200, call("DELETE", "/v1/offering/enrollments/s1").statusCode());
+        HttpResponse<String> again = call("DELETE", "/v1/offering/enrollments/s1");
+        assertEquals(404, again.statusCode());
+        assertTrue(again.body().contains("NOT_ENROLLED"));
+        assertEquals(404, call("DELETE", "/v1/offering/enrollments/never").statusCode());
+        assertTrue(call("GET", "/v1/offering").body().contains("\"availableSeats\":2"));
+    }
+
+    @Test
+    void routingErrorsAndOps() throws Exception {
+        assertEquals(405, call("POST", "/v1/offering/enrollments/s1").statusCode());
+        assertEquals(405, call("DELETE", "/v1/offering").statusCode());
+        assertEquals(404, call("GET", "/v1/nothing").statusCode());
+        assertEquals(404, call("GET", "/other").statusCode());
+        assertEquals(200, call("GET", "/v1/health").statusCode());
+        HttpResponse<String> spec = call("GET", "/v1/openapi.yaml");
+        assertEquals(200, spec.statusCode());
+        assertTrue(spec.body().startsWith("openapi: 3.0.3"));
+    }
+
+    // ---- Contract tests: published OpenAPI document vs. implementation ----
+
+    @Test
+    void openApiDocumentDeclaresEveryRouteStatusAndEnumValue() throws Exception {
+        String yaml = Files.readString(Path.of("src/main/resources/openapi/openapi.yaml"), StandardCharsets.UTF_8);
+        for (String route : WaitlistHttpServer.supportedRoutes()) {
+            String path = route.substring(route.indexOf(' ') + 1);
+            assertTrue(yaml.contains("  " + path + ":"), "spec missing path " + path);
+        }
+        for (EnrollStatus s : EnrollStatus.values()) {
+            assertTrue(yaml.contains("        - " + s.name()), "spec missing enroll status " + s);
+            assertTrue(yaml.contains("'" + HttpStatusMapper.forEnroll(s) + "'"), "spec missing HTTP code for " + s);
+        }
+        for (DropStatus s : DropStatus.values()) {
+            assertTrue(yaml.contains("        - " + s.name()), "spec missing drop status " + s);
+            assertTrue(yaml.contains("'" + HttpStatusMapper.forDrop(s) + "'"), "spec missing HTTP code for " + s);
+        }
+    }
+}

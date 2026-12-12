@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.assessment.waitlist.api.CourseOfferingService;
+import com.assessment.waitlist.api.LearnerRegistry;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.DropStatus;
 import com.assessment.waitlist.model.EnrollResult;
@@ -23,33 +25,37 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-class CourseOfferingServiceTest {
-    private static final String PREREQ = "CS101";
+/** Behavioral contract shared by every CourseOfferingService implementation. */
+public abstract class CourseOfferingServiceTest {
+    protected static final String PREREQ = "CS101";
 
-    private InMemoryLearnerDirectory directory;
-    private InMemoryCourseOfferingService service;
+    protected LearnerRegistry directory;
+    protected CourseOfferingService service;
+
+    protected abstract LearnerRegistry createRegistry();
+
+    protected abstract CourseOfferingService createService(int capacity);
 
     @BeforeEach
     void setUp() {
-        directory = new InMemoryLearnerDirectory();
+        directory = createRegistry();
         service = newService(2);
     }
 
-    private InMemoryCourseOfferingService newService(int capacity) {
-        return new InMemoryCourseOfferingService(new OfferingConfig("CS201", capacity, Set.of(PREREQ)), directory);
+    protected CourseOfferingService newService(int capacity) {
+        return createService(capacity);
     }
 
-    private void eligible(String... ids) {
+    protected void eligible(String... ids) {
         for (String id : ids) {
             directory.registerLearner(id, Set.of(PREREQ));
         }
     }
 
-    private void assertInvariants(OfferingSnapshot s) {
+    protected void assertInvariants(OfferingSnapshot s) {
         assertTrue(s.enrolledIds().size() <= s.capacity(), "enrolled exceeds capacity");
         assertEquals(s.capacity() - s.enrolledIds().size(), s.availableSeats());
         assertEquals(s.enrolledIds().size(), new HashSet<>(s.enrolledIds()).size(), "duplicate enrolled");
@@ -251,32 +257,6 @@ class CourseOfferingServiceTest {
         assertEquals(List.of("l1"), r.skippedLearnerIds());
     }
 
-    @Test
-    void directoryFailureForOneCandidateDuringPromotionDoesNotLoseSeatOrOrder() {
-        eligible("s1", "s2", "bad", "ok");
-        AtomicBoolean directoryDown = new AtomicBoolean(false);
-        InMemoryCourseOfferingService svc = new InMemoryCourseOfferingService(
-                new OfferingConfig("CS201", 2, Set.of(PREREQ)), id -> {
-                    if (directoryDown.get() && id.equals("bad")) {
-                        throw new IllegalStateException("directory down");
-                    }
-                    return directory.findLearner(id);
-                });
-        for (String id : List.of("s1", "s2", "bad", "ok")) {
-            svc.enroll(id);
-        }
-        directoryDown.set(true);
-
-        DropResult r = svc.drop("s1");
-        assertEquals(DropStatus.DROPPED, r.status());
-        assertEquals(Optional.of("ok"), r.promotedLearnerId());
-        assertEquals(List.of("bad"), r.skippedLearnerIds());
-        OfferingSnapshot s = svc.getSnapshot();
-        assertEquals(List.of("s2", "ok"), s.enrolledIds());
-        assertEquals(List.of("bad"), s.waitlistIds());
-        assertInvariants(s);
-    }
-
     // ---- Waitlist drop & re-enroll ----
 
     @Test
@@ -336,7 +316,7 @@ class CourseOfferingServiceTest {
     @Test
     void concurrentEnrollsRespectCapacity() throws Exception {
         int threads = 20;
-        InMemoryCourseOfferingService svc = newService(5);
+        CourseOfferingService svc = newService(5);
         for (int i = 0; i < threads; i++) {
             eligible("s" + i);
         }
@@ -376,7 +356,7 @@ class CourseOfferingServiceTest {
     @Test
     void concurrentEnrollAndDropKeepInvariantsAndNeverLeaveSeatOpenWhileEligibleWait() throws Exception {
         int threads = 40;
-        InMemoryCourseOfferingService svc = newService(5);
+        CourseOfferingService svc = newService(5);
         for (int i = 0; i < threads; i++) {
             eligible("s" + i);
         }

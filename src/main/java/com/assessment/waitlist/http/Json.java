@@ -1,0 +1,81 @@
+package com.assessment.waitlist.http;
+
+import com.assessment.waitlist.model.DropResult;
+import com.assessment.waitlist.model.EnrollResult;
+import com.assessment.waitlist.model.Learner;
+import com.assessment.waitlist.model.OfferingSnapshot;
+import java.util.Collection;
+import java.util.TreeSet;
+
+/** Minimal JSON writer for the fixed response shapes in the OpenAPI contract (no external dependency). */
+final class Json {
+    private Json() {}
+
+    static String enrollResult(EnrollResult r) {
+        return "{\"status\":" + quote(r.status().name())
+                + ",\"learnerId\":" + quote(r.learnerId())
+                + ",\"waitlistPosition\":" + r.waitlistPosition().map(String::valueOf).orElse("null")
+                + ",\"missingPrerequisites\":" + array(new TreeSet<>(r.missingPrerequisites()))
+                + ",\"reason\":" + quote(r.reason()) + "}";
+    }
+
+    static String dropResult(DropResult r) {
+        return "{\"status\":" + quote(r.status().name())
+                + ",\"learnerId\":" + quote(r.learnerId())
+                + ",\"promotedLearnerId\":" + r.promotedLearnerId().map(Json::quote).orElse("null")
+                + ",\"skippedLearnerIds\":" + array(r.skippedLearnerIds())
+                + ",\"reason\":" + quote(r.reason()) + "}";
+    }
+
+    static String snapshot(OfferingSnapshot s) {
+        return "{\"offeringId\":" + quote(s.offeringId())
+                + ",\"capacity\":" + s.capacity()
+                + ",\"availableSeats\":" + s.availableSeats()
+                + ",\"enrolledIds\":" + array(s.enrolledIds())
+                + ",\"waitlistIds\":" + array(s.waitlistIds()) + "}";
+    }
+
+    static String learner(Learner l) {
+        return "{\"learnerId\":" + quote(l.learnerId())
+                + ",\"completedCourses\":" + array(new TreeSet<>(l.completedCourses())) + "}";
+    }
+
+    static String error(String code, String message) {
+        return "{\"error\":{\"code\":" + quote(code) + ",\"message\":" + quote(message) + "}}";
+    }
+
+    static String array(Collection<String> values) {
+        StringBuilder sb = new StringBuilder("[");
+        boolean first = true;
+        for (String v : values) {
+            if (!first) {
+                sb.append(',');
+            }
+            sb.append(quote(v));
+            first = false;
+        }
+        return sb.append(']').toString();
+    }
+
+    static String quote(String s) {
+        StringBuilder sb = new StringBuilder("\"");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"' -> sb.append("\\\"");
+                case '\\' -> sb.append("\\\\");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        return sb.append('"').toString();
+    }
+}
