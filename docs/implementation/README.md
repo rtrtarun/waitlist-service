@@ -123,7 +123,7 @@ For a Careful task, add: "Explain how the code behaves when two requests (or two
 |---|---|---|
 | Core (domain, HTTP, PostgreSQL, Docker) | Done | 46 tests green in Docker (see ai-use-log Entry 2) |
 | S1 Authentication and authorization | In progress | S1-01 done (55 tests green, verified by the lead); S1-02 to S1-09 next, after T-01, T-02, T-05; S1-10 waits for O2 |
-| T Test suite | Designed | T-01, T-02, T-05 next; T-03, T-04, T-06, T-07, T-08, T-10 after S1-09; T-09 after submission |
+| T Test suite | Designed | T-01 done; T-02, T-05 next; T-03, T-04, T-06, T-07, T-08, T-10 after S1-09; T-09 after submission |
 | H2 Production hardening | Designed (task level) | H2-01, H2-02, H2-06 are in the submission cut line; the rest after submission |
 | SUB Assessment submission | Designed | After the cut line; SUB-02 needs the owner's session prompts |
 
@@ -132,3 +132,5 @@ Record here any place where the implementation intentionally differs from a desi
 
 - S1-01, dependency (rule 9): `com.nimbusds:nimbus-jose-jwt` 9.40, pinned; chosen by security-design section 4 for JWT signature verification and JWKS handling. Unused until S1-02.
 - S1-01, detail: `Role.parse` trims and matches case-insensitively, returning `Optional.empty()` for unknown, blank or null; this is exactly security-design 4.4, not a departure. `Principal` rejects a null or blank subject and null roles, never trims the subject. `AccessPolicy.canActOnEnrollment` returns false for a null target id.
+- T-01, dependency (rule 9): `org.jacoco:jacoco-maven-plugin` 0.8.16 (newest release on Maven Central), build plugin only, for the coverage report required by test-strategy 6.8; no gate until T-08. `maven-failsafe-plugin` 3.2.5 (same as Surefire), declared only in the `e2e` profile, to run `*E2EIT` in T-07.
+- T-01, detail: the `e2e` profile skips Surefire with `<skipTests>true</skipTests>` in the plugin configuration (not the `skipTests` property, which Failsafe also honours). `src/test/resources/junit-platform.properties` is comment-only because JUnit needs no settings today.
