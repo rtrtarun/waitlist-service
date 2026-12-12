@@ -12,6 +12,7 @@ import com.nimbusds.jose.JWEAlgorithm;
 import com.nimbusds.jose.JWEHeader;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSObject;
 import com.nimbusds.jose.JWSSigner;
 import com.nimbusds.jose.Payload;
@@ -27,13 +28,15 @@ import com.nimbusds.jose.jwk.OctetSequenceKey;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.gen.ECKeyGenerator;
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
-import com.nimbusds.jose.jwk.source.CachingJWKSetSource;
+import com.nimbusds.jose.jwk.source.JWKSetCacheRefreshEvaluator;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import com.nimbusds.jose.jwk.source.JWKSetBasedJWKSource;
 import com.nimbusds.jose.jwk.source.JWKSetSource;
 import com.nimbusds.jose.jwk.source.JWKSetSourceWrapper;
 import com.nimbusds.jose.jwk.source.JWKSource;
+import com.nimbusds.jose.jwk.source.RateLimitReachedException;
 import com.nimbusds.jose.jwk.source.RateLimitedJWKSetSource;
+import com.nimbusds.jose.jwk.source.RefreshAheadCachingJWKSetSource;
 import com.nimbusds.jose.jwk.source.RetryingJWKSetSource;
 import com.nimbusds.jose.jwk.source.URLBasedJWKSetSource;
 import com.nimbusds.jose.proc.SecurityContext;
@@ -58,6 +61,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -66,6 +70,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** Security-design 10, JwtTokenVerifier cases, plus the attacker and concurrency cases. No network. */
@@ -151,6 +156,14 @@ class JwtTokenVerifierTest {
         }
     }
 
+    private static RSASSASigner rsaSigner(RSAKey key) {
+        try {
+            return new RSASSASigner(key);
+        } catch (JOSEException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private static MACSigner macSigner(byte[] key) {
         try {
             return new MACSigner(key);
@@ -170,7 +183,11 @@ class JwtTokenVerifierTest {
 
     /** HS256 over a raw JSON payload: valid base claims (no roles) plus extra raw members, e.g. JSON null. */
     private static String hs256Raw(String extraMembers) {
-        String base = claims().claim("roles", null).build().toString();
+        return hs256Raw(claims(), extraMembers);
+    }
+
+    private static String hs256Raw(JWTClaimsSet.Builder claims, String extraMembers) {
+        String base = claims.claim("roles", null).build().toString();
         String json = base.substring(0, base.length() - 1) + "," + extraMembers + "}";
         JWSObject jws = new JWSObject(new JWSHeader(JWSAlgorithm.HS256), new Payload(json));
         try {
@@ -221,6 +238,13 @@ class JwtTokenVerifierTest {
         Principal p = hmac.verify(hs256(claims()
                 .claim("roles", List.of(" learner ", "Registrar", "offline_access", "", "ADMIN")).build()));
         assertEquals(Set.of(Role.LEARNER, Role.REGISTRAR, Role.ADMIN), p.roles());
+    }
+
+    @Test
+    void lookAlikeRoleNamesGiveNoRoles() throws Exception {
+        String token = hs256(claims().claim("roles", List.of("adm\u0131n", "regi\u017Ftrar", "\u0000ADMIN")).build());
+        assertEquals(Set.of(), hmac.verify(token).roles());
+        assertEquals(Set.of(), hmac.verify(hs256(claims().claim("roles", List.of("adm\u0131n")).build())).roles());
     }
 
     @Test
@@ -283,6 +307,13 @@ class JwtTokenVerifierTest {
         assertFalse(reason.contains("evil"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"https://IDP.test/realm", "https://idp.test/Realm", "https://idp.test/realm/",
+            "https://idp.test/realm ", "https://idp.test"})
+    void issuerMatchIsExactIncludingCaseAndTrailingSlash(String iss) {
+        assertEquals("wrong issuer", rejected(hmac, hs256(claims().issuer(iss).build())));
+    }
+
     @Test
     void missingIssuerIsRejected() {
         assertEquals("missing required claim", rejected(hmac, hs256(claims().issuer(null).build())));
@@ -304,9 +335,25 @@ class JwtTokenVerifierTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", " ", "   ", "\t", " s1", "s1 ", "s1\n", " s1"})
+    @ValueSource(strings = {"", "\u0020", "\u0020\u0020\u0020", "\t", "\u00a0", "\u0020s1", "\ts1", "\u00a0s1",
+            "s1\u0020", "s1\n", "s1\u00a0", "\u2003s1", "s1\u202f"})
     void blankOrPaddedSubIsRejected(String sub) {
-        assertThrows(AuthenticationException.class, () -> hmac.verify(hs256(claims().subject(sub).build())));
+        assertEquals("invalid subject", rejected(hmac, hs256(claims().subject(sub).build())));
+    }
+
+    @Test
+    void nonStringSubIsRejected() {
+        // Nimbus would turn 123 into "123"; the raw payload type is checked
+        assertEquals("invalid subject", rejected(hmac, hs256Raw(claims().subject(null), "\"sub\":123")));
+        assertEquals("invalid subject", rejected(hmac, hs256Raw(claims().subject(null), "\"sub\":1.5")));
+        // other non-string types are refused by the claims parser itself
+        assertEquals("malformed token", rejected(hmac, hs256Raw(claims().subject(null), "\"sub\":true")));
+        assertEquals("malformed token", rejected(hmac, hs256Raw(claims().subject(null), "\"sub\":[\"s1\"]")));
+    }
+
+    @Test
+    void innerCharactersOfSubAreKept() throws Exception {
+        assertEquals("a b", hmac.verify(hs256(claims().subject("a b").build())).subject());
     }
 
     // ------------------------------------------------------------------ signature and algorithm
@@ -318,14 +365,25 @@ class JwtTokenVerifierTest {
         assertEquals("token is not signed", rejected(jwks, plain));
     }
 
+    /**
+     * "none" is parsed as an unsecured JWT, which allows no third part; other spellings are parsed as
+     * an unknown JWS algorithm, outside every mode's list; an empty signature part does not parse.
+     */
     @ParameterizedTest
-    @ValueSource(strings = {"none", "None", "NONE", "nOnE"})
-    void algNoneVariantsWithASignatureAreRejected(String alg) {
-        String real = hs256(claims().build());
-        String forged = b64("{\"alg\":\"" + alg + "\"}") + real.substring(real.indexOf('.'));
-        rejected(hmac, forged);
-        rejected(jwks, forged);
-        rejected(hmac, b64("{\"alg\":\"" + alg + "\"}") + "." + real.split("\\.")[1] + ".");
+    @CsvSource({
+        "none, malformed token, token is not signed",
+        "None, algorithm or key not accepted, malformed token",
+        "NONE, algorithm or key not accepted, malformed token",
+        "nOnE, algorithm or key not accepted, malformed token"
+    })
+    void algNoneVariantsWithASignatureAreRejected(String alg, String withSignature, String withoutSignature) {
+        String[] real = hs256(claims().build()).split("\\.");
+        String header = b64("{\"alg\":\"" + alg + "\"}");
+        String forged = header + "." + real[1] + "." + real[2];
+        assertEquals(withSignature, rejected(hmac, forged));
+        assertEquals(withSignature, rejected(jwks, forged));
+        assertEquals(withoutSignature, rejected(hmac, header + "." + real[1] + "."));
+        assertEquals(withoutSignature, rejected(jwks, header + "." + real[1] + "."));
     }
 
     @Test
@@ -347,7 +405,42 @@ class JwtTokenVerifierTest {
         JwtTokenVerifier verifier = inMemory(null, RSA, oct);
         String token = sign(new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.HS256).keyID("oct-1").build(),
                 claims().build()), macSigner(SECRET.getBytes(StandardCharsets.UTF_8)));
-        rejected(verifier, token);
+        assertEquals("algorithm or key not accepted", rejected(verifier, token));
+    }
+
+    @Test
+    void hs256TokenWithAKidHeaderIsRejectedInHmacMode() {
+        String token = sign(new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.HS256).keyID("dev").build(),
+                claims().build()), macSigner(SECRET.getBytes(StandardCharsets.UTF_8)));
+        assertEquals("algorithm or key not accepted", rejected(hmac, token));
+    }
+
+    @Test
+    void typAbsentOrJwtIsAccepted() throws Exception {
+        assertEquals("s1", hmac.verify(hs256(claims().build())).subject()); // no typ
+        String jwt = sign(new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.HS256).type(JOSEObjectType.JWT).build(),
+                claims().build()), macSigner(SECRET.getBytes(StandardCharsets.UTF_8)));
+        assertEquals("s1", hmac.verify(jwt).subject());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"at+jwt", "application/at+jwt", "JOSE", "JOSE+JSON"})
+    void otherTypIsRejected(String typ) {
+        String token = sign(new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.HS256).type(new JOSEObjectType(typ)).build(),
+                claims().build()), macSigner(SECRET.getBytes(StandardCharsets.UTF_8)));
+        assertEquals("type not accepted", rejected(hmac, token));
+        String rs = sign(new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(RSA.getKeyID())
+                .type(new JOSEObjectType(typ)).build(), claims().build()), rsaSigner(RSA));
+        assertEquals("type not accepted", rejected(jwks, rs));
+    }
+
+    @Test
+    void unknownCriticalHeaderIsRejected() {
+        JWSHeader header = new JWSHeader.Builder(JWSAlgorithm.HS256)
+                .customParam("x-policy", "strict").criticalParams(Set.of("x-policy")).build();
+        String token = sign(new SignedJWT(header, claims().build()), macSigner(SECRET.getBytes(StandardCharsets.UTF_8)));
+        // Nimbus verifiers refuse to verify a signature whose crit names a parameter they do not understand
+        assertEquals("invalid signature", rejected(hmac, token));
     }
 
     @Test
@@ -392,16 +485,19 @@ class JwtTokenVerifierTest {
     }
 
     @Test
-    void embeddedJwkHeaderIsNotTrusted() {
+    void embeddedJwkHeaderWithUnknownKidIsNotTrusted() {
         RSAKey attacker = rsa("attacker");
         SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256)
                 .keyID("attacker").jwk(attacker.toPublicJWK()).build(), claims().claim("roles", List.of("ADMIN")).build());
-        try {
-            String token = sign(jwt, new RSASSASigner(attacker));
-            assertEquals("algorithm or key not accepted", rejected(jwks, token));
-        } catch (JOSEException e) {
-            throw new IllegalStateException(e);
-        }
+        assertEquals("algorithm or key not accepted", rejected(jwks, sign(jwt, rsaSigner(attacker))));
+    }
+
+    @Test
+    void embeddedJwkHeaderIsNotTrusted() {
+        RSAKey attacker = rsa("rsa-1"); // claims the trusted kid, ships its own public key
+        SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256)
+                .keyID("rsa-1").jwk(attacker.toPublicJWK()).build(), claims().claim("roles", List.of("ADMIN")).build());
+        assertEquals("invalid signature", rejected(jwks, sign(jwt, rsaSigner(attacker))));
     }
 
     @Test
@@ -420,8 +516,8 @@ class JwtTokenVerifierTest {
     @ParameterizedTest
     @ValueSource(strings = {"garbage", "a.b.c", "....", "eyJ.eyJ.sig", "Bearer x"})
     void malformedTokensAreRejected(String token) {
-        rejected(hmac, token);
-        rejected(jwks, token);
+        assertEquals("malformed token", rejected(hmac, token));
+        assertEquals("malformed token", rejected(jwks, token));
     }
 
     @Test
@@ -451,10 +547,18 @@ class JwtTokenVerifierTest {
         String payload = b64("{\"iss\":\"" + ISS + "\",\"sub\":\"s1\",\"x\":" + nested + "}");
         String token = header + "." + payload + "." + b64("forged-signature-forged-signature");
         assertTrue(token.length() <= JwtTokenVerifier.MAX_TOKEN_LENGTH);
-        assertEquals("invalid signature", rejected(hmac, token));
+        // nimbus-jose-jwt 10.x refuses excessive nesting while parsing the claims (CVE-2025-53864)
+        assertEquals("malformed token", rejected(hmac, token));
 
-        String nestedHeader = b64("{\"alg\":\"HS256\",\"x\":" + nested + "}");
-        rejected(hmac, nestedHeader + "." + payload + "." + b64("sig"));
+        String nestedHeader = b64("{\"alg\":\"HS256\",\"x\":" + "[".repeat(2_000) + "]".repeat(2_000) + "}");
+        String small = b64(claims().build().toString());
+        assertEquals("malformed token", rejected(hmac, nestedHeader + "." + small + "." + b64("sig")));
+    }
+
+    @Test
+    void validlySignedDeeplyNestedClaimsAreMalformed() {
+        String nested = "[".repeat(1_000) + "]".repeat(1_000);
+        assertEquals("malformed token", rejected(hmac, hs256Raw("\"x\":" + nested)));
     }
 
     @Test
@@ -589,7 +693,7 @@ class JwtTokenVerifierTest {
                 () -> JwtTokenVerifier.hmac(secret31, ISS, AUD, null));
         assertFalse(e.getMessage().contains(secret31));
         JwtTokenVerifier.hmac("x".repeat(32), ISS, AUD, null); // exactly 32 bytes is enough
-        JwtTokenVerifier.hmac("é".repeat(16), ISS, AUD, null); // 16 chars, 32 UTF-8 bytes
+        JwtTokenVerifier.hmac("\u00e9".repeat(16), ISS, AUD, null); // 16 chars, 32 UTF-8 bytes
 
         Map<String, String> env = hmacEnv();
         env.put("AUTH_HMAC_SECRET", secret31);
@@ -643,6 +747,18 @@ class JwtTokenVerifierTest {
         assertConfigError(env, "Invalid configuration: AUTH_ISSUER is required.");
         env.put("AUTH_ISSUER", "  ");
         assertConfigError(env, "Invalid configuration: AUTH_ISSUER is required.");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AUTH_ISSUER", "AUTH_AUDIENCE"})
+    void fromConfigRejectsIssuerOrAudienceWithSurroundingWhitespace(String variable) {
+        for (String padded : List.of(" x", "x ", "\tx", "x\n")) {
+            Map<String, String> env = hmacEnv();
+            env.put(variable, padded.replace("x", env.get(variable)));
+            assertConfigError(env, "Invalid configuration: " + variable + " has an invalid value.");
+        }
+        assertThrows(IllegalArgumentException.class, () -> JwtTokenVerifier.hmac(SECRET, ISS + " ", AUD, null));
+        assertThrows(IllegalArgumentException.class, () -> JwtTokenVerifier.hmac(SECRET, ISS, " " + AUD, null));
     }
 
     @Test
@@ -712,9 +828,8 @@ class JwtTokenVerifierTest {
         assertEquals(50 * 1024, retriever.getSizeLimit());
     }
 
-    @Test
-    void jwksSourceIsCachedRateLimitedAndRetrying() {
-        JWKSource<SecurityContext> source = JwtTokenVerifier.remoteKeySource(JWKS_URL, new CountingRetriever(RSA));
+    /** The production key source's wrappers, outermost first. */
+    private static List<Object> chainOf(JWKSource<SecurityContext> source) {
         JWKSetSource<?> s = ((JWKSetBasedJWKSource<?>) assertInstanceOf(JWKSetBasedJWKSource.class, source))
                 .getJWKSetSource();
         List<Object> chain = new ArrayList<>();
@@ -723,21 +838,58 @@ class JwtTokenVerifierTest {
             if (s instanceof JWKSetSourceWrapper<?> wrapper) {
                 s = wrapper.getSource();
             } else {
-                break;
+                return chain;
             }
         }
-        // outermost first: cache -> rate limit -> retry -> URL fetch
-        CachingJWKSetSource<?> cache = assertInstanceOf(CachingJWKSetSource.class, chain.get(0));
+    }
+
+    @Test
+    void jwksSourceIsCachedRateLimitedAndRetrying() {
+        List<Object> chain = chainOf(JwtTokenVerifier.remoteKeySource(JWKS_URL, new CountingRetriever(RSA)));
+        // outermost first: cache (refresh-ahead) -> rate limit -> retry -> URL fetch
+        RefreshAheadCachingJWKSetSource<?> cache = assertInstanceOf(RefreshAheadCachingJWKSetSource.class, chain.get(0));
         RateLimitedJWKSetSource<?> limit = assertInstanceOf(RateLimitedJWKSetSource.class, chain.get(1));
         assertInstanceOf(RetryingJWKSetSource.class, chain.get(2));
         assertInstanceOf(URLBasedJWKSetSource.class, chain.get(3));
         assertEquals(4, chain.size());
         assertEquals(30_000, limit.getMinTimeInterval());
-        assertTrue(cache.getTimeToLive() > limit.getMinTimeInterval());
+        assertEquals(300_000, cache.getTimeToLive());
+        assertEquals(15_000, cache.getCacheRefreshTimeout());
+    }
+
+    /**
+     * Pins Nimbus's rate-limit semantics on the configured source, with explicit clock values: a window
+     * opens at the first upstream call made at or after the previous window's end and lasts 30 s; it
+     * admits that call plus one more. Later calls in the window fail at once without a fetch. Idle time
+     * does not bank calls.
+     */
+    @Test
+    void rateLimitedSourceAdmitsTwoUpstreamCallsPerThirtySecondWindow() throws Exception {
+        CountingRetriever retriever = new CountingRetriever(RSA);
+        RateLimitedJWKSetSource<?> limit = assertInstanceOf(RateLimitedJWKSetSource.class,
+                chainOf(JwtTokenVerifier.remoteKeySource(JWKS_URL, retriever)).get(1));
+        JWKSetCacheRefreshEvaluator force = JWKSetCacheRefreshEvaluator.forceRefresh();
+        long t0 = 1_000_000L;
+
+        limit.getJWKSet(force, t0, null);              // opens window [t0, t0 + 30 s)
+        limit.getJWKSet(force, t0 + 1, null);          // second call admitted
+        assertThrows(RateLimitReachedException.class, () -> limit.getJWKSet(force, t0 + 2, null));
+        assertThrows(RateLimitReachedException.class, () -> limit.getJWKSet(force, t0 + 29_999, null));
+        assertEquals(2, retriever.calls.get());
+
+        limit.getJWKSet(force, t0 + 30_000, null);     // window ended: a new one opens here
+        limit.getJWKSet(force, t0 + 59_999, null);
+        assertThrows(RateLimitReachedException.class, () -> limit.getJWKSet(force, t0 + 59_999, null));
+        assertEquals(4, retriever.calls.get());
+
+        limit.getJWKSet(force, t0 + 500_000, null);    // after a long idle gap: still only two
+        limit.getJWKSet(force, t0 + 500_001, null);
+        assertThrows(RateLimitReachedException.class, () -> limit.getJWKSet(force, t0 + 500_002, null));
+        assertEquals(6, retriever.calls.get());
     }
 
     @Test
-    void unknownKidFloodCausesAtMostOneRefreshPerWindow() throws Exception {
+    void unknownKidFloodGetsOneRefreshAfterTheInitialLoadThenNoFetches() throws Exception {
         CountingRetriever retriever = new CountingRetriever(RSA);
         JwtTokenVerifier verifier = remote(retriever);
         assertEquals("s1", verifier.verify(rs256(RSA, claims().build())).subject());
@@ -745,12 +897,36 @@ class JwtTokenVerifierTest {
 
         for (int i = 0; i < 25; i++) {
             RSAKey random = new RSAKey.Builder(RSA).keyID(UUID.randomUUID().toString()).build();
-            rejected(verifier, rs256(random, claims().build()));
+            String reason = rejected(verifier, rs256(random, claims().build()));
+            // the first one uses the window's second call (a real refresh); the rest are refused unfetched
+            assertEquals(i == 0 ? "algorithm or key not accepted" : "unknown signing key", reason);
         }
-        assertEquals(2, retriever.calls.get(), "initial load plus one rate-limited refresh");
+        assertEquals(2, retriever.calls.get(), "initial load plus one refresh in the same window");
         // the cached keys still serve valid traffic during the flood
         assertEquals("s1", verifier.verify(rs256(RSA, claims().build())).subject());
         assertEquals(2, retriever.calls.get());
+    }
+
+    @Test
+    void jkuAndX5uHeadersNeverRedirectTheKeyFetch() throws Exception {
+        CountingRetriever retriever = new CountingRetriever(RSA);
+        JwtTokenVerifier verifier = remote(retriever);
+        RSAKey attacker = rsa("rsa-1");
+        URI evil = URI.create("https://attacker.example.invalid/keys.json");
+        JWTClaimsSet admin = claims().claim("roles", List.of("ADMIN")).build();
+
+        String jku = sign(new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("rsa-1").jwkURL(evil).build(),
+                admin), rsaSigner(attacker));
+        assertEquals("invalid signature", rejected(verifier, jku));
+        String x5u = sign(new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("rsa-1").x509CertURL(evil)
+                .build(), admin), rsaSigner(attacker));
+        assertEquals("invalid signature", rejected(verifier, x5u));
+        // an unknown kid next to jku forces a refresh, from the configured URL only
+        String unknownKid = sign(new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("attacker-kid")
+                .jwkURL(evil).x509CertURL(evil).build(), admin), rsaSigner(attacker));
+        assertEquals("algorithm or key not accepted", rejected(verifier, unknownKid));
+
+        assertEquals(List.of(JWKS_URL.toString(), JWKS_URL.toString()), retriever.urls);
     }
 
     @Test
@@ -841,6 +1017,7 @@ class JwtTokenVerifierTest {
     private static final class CountingRetriever implements ResourceRetriever {
         final AtomicInteger calls = new AtomicInteger();
         final AtomicInteger failuresLeft = new AtomicInteger();
+        final List<String> urls = new CopyOnWriteArrayList<>();
         volatile List<JWK> keys;
         volatile long delayMillis;
 
@@ -855,7 +1032,7 @@ class JwtTokenVerifierTest {
         @Override
         public Resource retrieveResource(URL url) throws IOException {
             calls.incrementAndGet();
-            assertEquals(JWKS_URL.toString(), url.toString());
+            urls.add(url.toString());
             if (delayMillis > 0) {
                 try {
                     Thread.sleep(delayMillis);

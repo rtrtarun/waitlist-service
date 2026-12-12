@@ -6,6 +6,7 @@ import com.nimbusds.jose.KeySourceException;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.jwk.source.JWKSourceBuilder;
+import com.nimbusds.jose.jwk.source.RateLimitReachedException;
 import com.nimbusds.jose.proc.BadJOSEException;
 import com.nimbusds.jose.proc.BadJWSException;
 import com.nimbusds.jose.proc.JWSKeySelector;
@@ -42,9 +43,37 @@ import java.util.Set;
  *   <li>HMAC: HS256 only, shared secret of at least 32 bytes (local development and tests);</li>
  *   <li>JWKS: RS256 and ES256 only, keys from an https JWKS endpoint, cached, refresh rate-limited.</li>
  * </ul>
- * Claims: {@code iss} exact, {@code aud} contains the audience, {@code exp} and {@code iat} required,
- * {@code nbf} honoured, 60 s clock skew, {@code sub} non-blank without surrounding whitespace, roles
- * read from a configurable claim name or JSON Pointer.
+ * Claims: {@code iss} exact (case- and slash-sensitive), {@code aud} contains the audience,
+ * {@code exp} and {@code iat} required, {@code nbf} honoured, 60 s clock skew, {@code sub} a JSON
+ * string, non-blank, without surrounding whitespace (Java whitespace or Unicode space separators),
+ * roles read from a configurable claim name or JSON Pointer.
+ *
+ * <p>Header rules (Nimbus defaults, kept on purpose): {@code typ} must be absent or {@code JWT}
+ * (other types, for example {@code at+jwt}, are rejected; owner action O1 may revisit this); an
+ * unknown {@code crit} parameter fails verification; embedded {@code jwk}, {@code jku} and
+ * {@code x5u} headers are ignored, keys come only from the configured source. In HMAC mode a token
+ * that carries a {@code kid} header is rejected, because the configured secret has no key id: token
+ * minters (the development token tool) must not set {@code kid}.
+ *
+ * <p>JWKS key source ({@link #remoteKeySource}): built with Nimbus {@code JWKSourceBuilder}. Set
+ * here: 2 s connect and 2 s read timeout, 50 KB size limit, refresh rate limit with a 30 s window,
+ * one retry on fetch failure. Library defaults kept (nimbus-jose-jwt 10.11.1):
+ * <ul>
+ *   <li>cache time-to-live 5 min;</li>
+ *   <li>refresh-ahead on, not scheduled: a request in the last 30 s before expiry starts a background
+ *       refresh on a single-thread executor the library creates on first use (non-daemon thread),
+ *       while requests keep using the cached keys;</li>
+ *   <li>refresh wait 15 s: a request that needs keys while another thread is fetching them waits for
+ *       that fetch at most 15 s, then fails ("signing keys unavailable");</li>
+ *   <li>rate limit semantics: a window opens at the first upstream call after the previous window
+ *       ended and lasts 30 s; it admits that call and one more, later calls in the window fail at
+ *       once ("unknown signing key") without any network call.</li>
+ * </ul>
+ * Worst case for requests with an unknown {@code kid}: while the one admitted refresh runs, they wait
+ * on the cache lock for that fetch, normally at most about 8 s (two attempts of 2 s connect plus 2 s
+ * read; the read timeout applies per read, so a provider that trickles bytes can stretch one fetch),
+ * and never longer than the 15 s refresh wait. Requests with a known {@code kid} read the cache
+ * without waiting.
  *
  * <p>Instances are immutable after construction and safe for concurrent use. Nothing here logs;
  * {@link AuthenticationException} messages are fixed reasons that never contain the token, a secret
@@ -122,14 +151,8 @@ public final class JwtTokenVerifier implements TokenVerifier {
      */
     public static JwtTokenVerifier fromConfig(Map<String, String> env) {
         Objects.requireNonNull(env, "env");
-        String issuer = value(env, ENV_ISSUER);
-        if (issuer == null) {
-            throw new IllegalArgumentException("Invalid configuration: " + ENV_ISSUER + " is required.");
-        }
-        String audience = value(env, ENV_AUDIENCE);
-        if (audience == null) {
-            throw new IllegalArgumentException("Invalid configuration: " + ENV_AUDIENCE + " is required.");
-        }
+        String issuer = requireText(value(env, ENV_ISSUER), ENV_ISSUER);
+        String audience = requireText(value(env, ENV_AUDIENCE), ENV_AUDIENCE);
         String jwksUrl = value(env, ENV_JWKS_URL);
         String secret = value(env, ENV_HMAC_SECRET);
         if ((jwksUrl == null) == (secret == null)) {
@@ -187,15 +210,25 @@ public final class JwtTokenVerifier implements TokenVerifier {
         if (token.length() > MAX_TOKEN_LENGTH) {
             throw new AuthenticationException("token too large");
         }
-        JWTClaimsSet claims = verifiedClaims(token);
+        SignedJWT signed = parseSigned(token);
+        JWTClaimsSet claims = verifiedClaims(signed);
         String subject = claims.getSubject();
-        if (subject == null || subject.isBlank() || !subject.equals(subject.strip())) {
+        // Nimbus turns a numeric sub into a string: check the raw JSON type of the signed payload.
+        Map<String, Object> raw = signed.getPayload().toJSONObject();
+        if (subject == null || raw == null || !(raw.get(JWTClaimNames.SUBJECT) instanceof String)
+                || subject.isBlank() || isPadding(subject.charAt(0))
+                || isPadding(subject.charAt(subject.length() - 1))) {
             throw new AuthenticationException("invalid subject");
         }
         return new Principal(subject, rolesOf(claims));
     }
 
-    private JWTClaimsSet verifiedClaims(String token) throws AuthenticationException {
+    /** Java whitespace (tab, newline, ASCII and most Unicode spaces) or any Unicode space separator (NBSP). */
+    private static boolean isPadding(char c) {
+        return Character.isWhitespace(c) || Character.isSpaceChar(c);
+    }
+
+    private static SignedJWT parseSigned(String token) throws AuthenticationException {
         JWT jwt;
         try {
             jwt = JWTParser.parse(token);
@@ -205,14 +238,29 @@ public final class JwtTokenVerifier implements TokenVerifier {
         if (!(jwt instanceof SignedJWT signed)) {
             throw new AuthenticationException("token is not signed"); // alg none (PlainJWT) or JWE
         }
+        return signed;
+    }
+
+    private JWTClaimsSet verifiedClaims(SignedJWT signed) throws AuthenticationException {
         try {
             return processor.process(signed, null);
         } catch (BadJWSException e) {
             throw new AuthenticationException("invalid signature");
         } catch (BadJWTException e) {
+            // claims that are not a JSON object, nest too deeply or have an illegal registered claim type
+            if (e.getCause() instanceof ParseException) {
+                throw new AuthenticationException("malformed token");
+            }
             throw new AuthenticationException(claimFailure(e.getMessage()));
         } catch (BadJOSEException e) {
+            String m = e.getMessage() == null ? "" : e.getMessage();
+            if (m.startsWith("JOSE header typ") || m.startsWith("Required JOSE header typ")) {
+                throw new AuthenticationException("type not accepted");
+            }
             throw new AuthenticationException("algorithm or key not accepted");
+        } catch (RateLimitReachedException e) {
+            // unknown kid after the window's refresh budget is spent: no fetch was made
+            throw new AuthenticationException("unknown signing key");
         } catch (KeySourceException e) {
             throw new AuthenticationException("signing keys unavailable");
         } catch (JOSEException | RuntimeException e) {
@@ -220,7 +268,7 @@ public final class JwtTokenVerifier implements TokenVerifier {
         }
     }
 
-    /** Maps the claims verifier's message to a fixed reason; the message itself may hold claim values. */
+    /** Maps the claims verifier's message to a fixed reason; the message is never passed on. */
     private static String claimFailure(String message) {
         String m = message == null ? "" : message;
         if (m.startsWith("Expired JWT")) {
@@ -229,7 +277,7 @@ public final class JwtTokenVerifier implements TokenVerifier {
         if (m.startsWith("JWT before use time")) {
             return "not yet valid";
         }
-        if (m.startsWith("JWT audience rejected") || m.startsWith("JWT missing required audience")) {
+        if (m.startsWith("JWT aud claim rejected") || m.startsWith("JWT missing required aud claim")) {
             return "wrong audience";
         }
         if (m.startsWith("JWT iss claim")) {
@@ -347,9 +395,13 @@ public final class JwtTokenVerifier implements TokenVerifier {
         return new IllegalArgumentException("Invalid configuration: " + name + " must be an absolute https:// URL.");
     }
 
+    /** Required, and exact: surrounding whitespace would make every token fail the exact match. */
     private static String requireText(String value, String name) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException("Invalid configuration: " + name + " is required.");
+        }
+        if (!value.equals(value.strip())) {
+            throw invalid(name);
         }
         return value;
     }
