@@ -20,8 +20,11 @@ permissions:
 
 # github.workflow keeps a release.yml gate run (workflow "Release") from
 # cancelling, or being cancelled by, the CI run of the same push.
+# Pull requests (except Dependabot's) share one group, so only the newest PR
+# update runs; older PR runs are cancelled. Dependabot and branch pushes keep
+# one group per ref, so a bot PR never cancels yours.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && 'latest-pr' || github.ref }}
   cancel-in-progress: true
 
 jobs:
