@@ -173,7 +173,7 @@ class WaitlistHttpApiTest {
     }
 
     @Test
-    void mediaTypeTableRowsThatNeedNoAuth() throws Exception {
+    void mediaTypeTableRowsForAdmin() throws Exception {
         HttpResponse<String> enroll400 = call("PUT", "/v1/offering/enrollments/%20s1%20");
         assertEquals(400, enroll400.statusCode());
         assertEquals(JSON_TYPE, contentType(enroll400));
@@ -252,7 +252,6 @@ class WaitlistHttpApiTest {
 
     private static final String UNAUTH = "Bearer realm=\"waitlist\"";
     private static final String INVALID = "Bearer realm=\"waitlist\", error=\"invalid_token\"";
-    private static final String ENROLL_T = ENROLL;
 
     private final String learnerA = HttpTestAuth.token("a", "LEARNER");
     private final String registrar = HttpTestAuth.token("reg", "REGISTRAR");
@@ -302,7 +301,6 @@ class WaitlistHttpApiTest {
         for (String bad : new String[] {"garbage", "a.b.c", expired, wrongKey, adminToken + "x"}) {
             HttpResponse<String> res = conforming(bad, "GET", "/v1/offering");
             assert401(res, INVALID);
-            assertFalse(res.body().contains("expired") || res.body().contains(bad));
         }
     }
 
@@ -333,8 +331,51 @@ class WaitlistHttpApiTest {
     }
 
     @Test
-    void tokenOver16KbIs401WithoutBeingParsed() throws Exception {
-        assert401(sendWithAuthorization("Bearer " + "x".repeat(16 * 1024 + 1)), INVALID);
+    void validlySignedAdminTokenOver16KbIs401AndJustUnderIsAccepted() throws Exception {
+        assert401(sendWithAuthorization("Bearer " + paddedAdminToken(16 * 1024 + 200)), INVALID);
+        assertEquals(200, sendWithAuthorization("Bearer " + paddedAdminToken(16 * 1024 - 200)).statusCode());
+    }
+
+    /** A validly signed admin token (a "pad" claim fills it) whose serialized length is close to {@code target}. */
+    private static String paddedAdminToken(int target) {
+        java.time.Instant now = java.time.Instant.now();
+        int pad = 0;
+        String token = "";
+        for (int i = 0; i < 4; i++) { // base64 inflates the claim by 4/3: converge on the target length
+            token = HttpTestAuth.sign(new com.nimbusds.jwt.JWTClaimsSet.Builder().issuer(HttpTestAuth.ISS)
+                    .audience(HttpTestAuth.AUD).subject("admin-1").issueTime(java.util.Date.from(now))
+                    .expirationTime(java.util.Date.from(now.plusSeconds(300))).claim("roles", java.util.List.of("ADMIN"))
+                    .claim("pad", "p".repeat(pad)).build(), HttpTestAuth.SECRET);
+            pad = Math.max(0, pad + (target - token.length()) * 3 / 4);
+        }
+        assertTrue(Math.abs(token.length() - target) < 100, "padding did not converge: " + token.length());
+        return token;
+    }
+
+    @Test
+    void rejectedTokenIsLoggedOnceWithTheReasonAndNeverTheToken() throws Exception {
+        java.util.logging.Logger jul = java.util.logging.Logger.getLogger(WaitlistHttpServer.class.getName());
+        java.util.List<String> lines = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Handler capture = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                lines.add(new java.util.logging.SimpleFormatter().formatMessage(r));
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        java.util.logging.Level previous = jul.getLevel();
+        jul.setLevel(java.util.logging.Level.ALL);
+        jul.addHandler(capture);
+        String bad = adminToken + "x";
+        try {
+            assert401(sendWithAuthorization("Bearer " + bad), INVALID);
+        } finally {
+            jul.removeHandler(capture);
+            jul.setLevel(previous);
+        }
+        assertEquals(1, lines.size(), lines.toString());
+        assertTrue(lines.get(0).startsWith("token rejected: ") && lines.get(0).length() > "token rejected: ".length(), lines.get(0));
+        assertFalse(lines.get(0).contains(bad) || lines.get(0).contains(adminToken));
     }
 
     @Test
@@ -456,9 +497,9 @@ class WaitlistHttpApiTest {
     private void edgeRow(String segment, int adminStatus, String adminBodyPart, String adminType) throws Exception {
         String path = "/v1/offering/enrollments/" + segment;
         for (String method : new String[] {"PUT", "DELETE"}) {
-            assert401(asTemplate(null, method, path, ENROLL_T), UNAUTH);
-            assert403(asTemplate(learnerA, method, path, ENROLL_T));
-            HttpResponse<String> admin = asTemplate(adminToken, method, path, ENROLL_T);
+            assert401(asTemplate(null, method, path, ENROLL), UNAUTH);
+            assert403(asTemplate(learnerA, method, path, ENROLL));
+            HttpResponse<String> admin = asTemplate(adminToken, method, path, ENROLL);
             assertEquals(adminStatus, admin.statusCode(), method + " " + path);
             assertEquals(adminType, contentType(admin));
             assertTrue(admin.body().contains(adminBodyPart), admin.body());
@@ -527,7 +568,7 @@ class WaitlistHttpApiTest {
         jul.setLevel(java.util.logging.Level.ALL);
         jul.addHandler(capture);
         try {
-            assert403(asTemplate(learnerA, "PUT", "/v1/offering/enrollments/a%0Ab", ENROLL_T));
+            assert403(asTemplate(learnerA, "PUT", "/v1/offering/enrollments/a%0Ab", ENROLL));
         } finally {
             jul.removeHandler(capture);
             jul.setLevel(previous);

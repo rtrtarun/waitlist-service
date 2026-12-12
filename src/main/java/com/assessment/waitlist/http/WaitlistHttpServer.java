@@ -189,7 +189,8 @@ public final class WaitlistHttpServer {
             return unauthorized(ex, true);
         }
         try {
-            return verifier.verify(token);
+            Principal principal = verifier.verify(token);
+            return principal != null ? principal : unauthorized(ex, true);
         } catch (AuthenticationException e) {
             LOG.log(System.Logger.Level.DEBUG, "token rejected: {0}", LogSanitizer.sanitize(e.getMessage()));
             return unauthorized(ex, true);
@@ -225,14 +226,6 @@ public final class WaitlistHttpServer {
         } catch (IllegalArgumentException e) {
             problem(ex, 400, "Bad Request", "BAD_REQUEST", e.getMessage());
         }
-    }
-
-    private boolean allow(HttpExchange ex, String method, String allowed) throws IOException {
-        if (method.equals(allowed)) {
-            return true;
-        }
-        methodNotAllowed(ex, allowed);
-        return false;
     }
 
     private void methodNotAllowed(HttpExchange ex, String allowed) throws IOException {

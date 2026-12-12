@@ -30,7 +30,19 @@ public final class WaitlistApiApplication {
     private WaitlistApiApplication() {}
 
     public static void main(String[] args) throws Exception {
+        try {
+            run();
+        } catch (IllegalArgumentException e) {
+            // Configuration errors name variables, never values: message only, no stack trace.
+            System.err.println(e.getMessage());
+            System.exit(1);
+        }
+    }
+
+    private static void run() throws Exception {
         AppConfig cfg = AppConfig.fromEnv(System.getenv());
+        TokenVerifier verifier = JwtTokenVerifier.fromConfig(System.getenv()); // fail fast, before the DB
+        System.out.println("Auth: " + verifier); // mode and issuer only
         InetAddress address = cfg.bindAddress();
         OfferingConfig config = cfg.offering();
 
@@ -51,7 +63,6 @@ public final class WaitlistApiApplication {
             System.out.println("Store: in-memory (set DATABASE_URL to use PostgreSQL)");
         }
 
-        TokenVerifier verifier = JwtTokenVerifier.fromConfig(System.getenv()); // fails fast, names variables only
         var secured = new SecuredWaitlistService(service, registry);
         var server = new WaitlistHttpServer(verifier, secured, new InetSocketAddress(address, cfg.port()));
         final HikariDataSource poolToClose = pool;

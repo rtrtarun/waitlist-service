@@ -12,7 +12,7 @@ info:
 
     Error media types: domain outcomes (EnrollResult and DropResult, including their 400, 404, 409
     and 422) are application/json and clients read the body status field. Every other error (learner
-    setup validation 400, unknown path 404, 405 with an Allow header, 500) is RFC 9457
+    setup validation 400, 401 with a WWW-Authenticate header, 403, unknown path 404, 405 with an Allow header, 500) is RFC 9457
     application/problem+json with the Problem schema. A malformed request URI (for example a bad
     percent-escape) can receive a plain-HTML 400 from the server itself, before the application runs.
 
