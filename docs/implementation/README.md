@@ -29,6 +29,7 @@ Levels: **Routine** = an implementer (Sonnet) can do it from the brief. **Carefu
 - The domain core (`CourseOfferingService`, both implementations, the abstract suite of 20 tests) is verified and must not change behaviour. Security wraps it; it does not modify it (security-design SD6, SD7).
 - `GET /v1/offering` returns unbounded lists until H2-01.
 - No local JDK: everything builds and tests in Docker (see `verify`).
+- **Unsanitized ids in domain debug logs (found in the S1-03 review):** `InMemoryCourseOfferingService` logs the dropped and promoted ids at DEBUG without sanitizing them, so an admin-registered id containing a newline can split a log line when DEBUG is on. `service` must not depend on `security` (test-strategy 6.6 rule 3), so the fix means moving `LogSanitizer` to a neutral package or dropping the ids from that line. Decide in S1-08.
 - **Known bug, found by T-05:** `WaitlistHttpServer.handle` wraps the exchange in `try (ex)`, which closes it before the `catch` runs, so an unexpected exception sends no response (the client sees a closed connection) instead of the documented 500. `ContractCoverageTest` pins the current behaviour with `assertThrows(IOException)`. S1-04 fixes the handler, replaces the pin with a real 500 problem+json scenario, and logs the failure without exception text (rule 5).
 - Learner ids may contain inner control characters (for example a newline in `a\nb`): the domain rule only rejects leading and trailing whitespace. Logs are protected by sanitization (rule 5); tightening the id rule is owner action O6.
 - The JDK HTTP server answers malformed request URIs (for example `%zz`) with its own HTML 400 before application code runs. Accepted exception, documented in security-design 5.5; do not try to work around it.
@@ -94,7 +95,13 @@ Give each implementer one task ID (or two from the same milestone touching the s
 - they create their own `.env` from `.env.example` with a random password;
 - they skip the smoke call (port 8080 is shared).
 
-The lead merges each branch into the milestone branch, then writes the log, progress and departures, and runs the full `verify` (smoke call included) on the merged result.
+**Stacked pull requests (owner decision, 2026-12-12).** Every stage (one task) is its own PR. Its base is the branch of the stage below it, and the bottom of the stack targets `master`. The owner merges from the bottom up; after a merge, the next PR is retargeted to `master`. When an implementer finishes, the lead:
+1. rebases its `task/<ID>` branch onto the current top of the stack;
+2. runs the full `verify` on it;
+3. adds one bookkeeping commit (log, progress, departures);
+4. pushes it and opens the PR with `--base <branch below>`.
+
+The smoke call runs on the top of the stack whenever HTTP, configuration or packaging changed.
 
 Brief template:
 ```text
@@ -130,7 +137,7 @@ For a Careful task, add: "Explain how the code behaves when two requests (or two
 | Milestone | Status | Notes |
 |---|---|---|
 | Core (domain, HTTP, PostgreSQL, Docker) | Done | 46 tests green in Docker (see ai-use-log Entry 2) |
-| S1 Authentication and authorization | In progress | S1-01 done (55 tests green, verified by the lead); S1-02 to S1-09 next, after T-01, T-02, T-05; S1-10 waits for O2 |
+| S1 Authentication and authorization | In progress | S1-01 done (55 tests green, verified by the lead); S1-03 done (stacked PR; reviewer: no Critical or Major; 178 tests green on the rebased branch, lead run); S1-02 to S1-09 next, after T-01, T-02, T-05; S1-10 waits for O2 |
 | T Test suite | In progress | T-01 done (55 tests green; JaCoCo line 84.0%, branch 78.2%); T-02 done (129 tests green; JaCoCo line 87.9%, branch 87.3%); T-05 done in wave A (137 tests green on the merged branch, lead run); T-03 in wave A; T-03, T-04, T-06, T-07, T-08, T-10 after S1-09; T-09 after submission |
 | H2 Production hardening | Designed (task level) | H2-01, H2-02, H2-06 are in the submission cut line; the rest after submission |
 | SUB Assessment submission | Designed | After the cut line; SUB-02 needs the owner's session prompts |
@@ -148,3 +155,6 @@ Record here any place where the implementation intentionally differs from a desi
 - T-05, dependency (rule 9): `com.atlassian.oai:swagger-request-validator-core` 2.46.1, test scope, validates every HTTP exchange against `openapi.yaml` (test-strategy 6.5). 3.0.0 is only a relocation pom, so 2.46.1 is the newest real release under these coordinates.
 - T-05, dependency (rule 9): `com.fasterxml.jackson:jackson-bom` 2.21.1 imported in `dependencyManagement`, so the validator's transitive Jackson modules resolve to one version (mixed versions failed with `NoClassDefFoundError`). Production code has no Jackson.
 - T-05, detail: two exclusions beyond the HTML 400 in test-strategy 6.5. (1) 404 for an unknown path and 405 for an unsupported method cannot be documented in OpenAPI (no operation exists to attach them to); `assertUndocumented` requires the validator to report exactly `path.missing` or `operation.notAllowed`. (2) Blank or empty `learnerId` requests are rejected by the validator as a missing path parameter, so for those only the response is validated, against the named operation.
+- S1-03, detail: `SecuredWaitlistService` writes exactly one decision line per call: `access decision subject="<s>" operation=<SNAPSHOT|ENROLL|DROP|PUT_LEARNER> target="<t>" outcome=<...>`. Values are quoted and sanitized; `target=-` means no target (snapshot), unquoted `target=null` means a null id. Outcomes: `DENIED permission=<P>`, the domain status, `OK` (snapshot), `REGISTERED` (learner put), `INVALID_REQUEST` (registry `IllegalArgumentException`, rethrown, INFO), `ERROR` (any other throwable, rethrown unchanged, WARNING, never its message). Denials and mutations are INFO, a successful snapshot DEBUG. H2-05 may replace the format with JSON.
+- S1-03, detail: `LogSanitizer` escapes beyond security-design 8: Unicode line and paragraph separators, format characters (bidi, zero-width, BOM), unpaired surrogates, backslash and double quote, so the escaped form is unambiguous. Other characters become `\uXXXX`, one UTF-16 unit at a time. Output is truncated at 128 characters plus `...[truncated]`, never splitting an escape or a surrogate pair.
+- S1-03, review fix: `AccessPolicy.missingEnrollmentPermission(Principal, String)` was added to the S1-01 class, so the ownership comparison used for the denial label stays in the policy (rule 2). It labels a denial and never decides one.
