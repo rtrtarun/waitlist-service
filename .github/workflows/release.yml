@@ -1,0 +1,427 @@
+# Versioned delivery (docs/cicd.md section 4). VERSION is the only place a
+# release number is written; pom.xml <version> must equal it. Only the default
+# branch publishes. To cut a release: bump VERSION and pom.xml together in a PR,
+# optionally add docs/releases/<version>.md, and merge.
+# Version tags are immutable: a merge that does not bump VERSION publishes only
+# sha-<commit> and the moving edge tag, and creates no GitHub Release.
+name: Release
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "src/**"
+      - "pom.xml"
+      - "Dockerfile"
+      - "VERSION"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never cancel a release half way through; a second run waits for the first.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      minor: ${{ steps.check.outputs.minor }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Validate VERSION against pom.xml
+        id: check
+        run: |
+          if [ "$(wc -l < VERSION)" -gt 1 ]; then
+            echo "::error file=VERSION::VERSION must hold one line"
+            exit 1
+          fi
+          IFS= read -r version < VERSION || true
+          version="${version%$'\r'}"
+          if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error file=VERSION::VERSION must match MAJOR.MINOR.PATCH, got '${version}'"
+            exit 1
+          fi
+          pom="$(mvn -B -q --no-transfer-progress \
+            org.apache.maven.plugins:maven-help-plugin:3.6.0:evaluate \
+            -Dexpression=project.version -DforceStdout)"
+          if [ "${pom}" != "${version}" ]; then
+            echo "::error file=pom.xml::pom.xml version '${pom}' does not equal VERSION '${version}'"
+            exit 1
+          fi
+          echo "Release version ${version}"
+          {
+            echo "version=${version}"
+            echo "minor=${version%.*}"
+          } >> "${GITHUB_OUTPUT}"
+
+  gate:
+    name: gate
+    needs: version
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: publish
+    needs: [version, gate]
+    if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+      released: ${{ steps.released.outputs.released }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      MINOR: ${{ needs.version.outputs.minor }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Image name
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/waitlist-service" >> "${GITHUB_OUTPUT}"
+
+      - uses: docker/setup-qemu-action@v4
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Version tags are immutable. VERSION counts as released when its image
+      # tag or its GitHub Release exists; the release check also covers a
+      # registry error that is not a plain "not found".
+      - name: Check whether VERSION is already released
+        id: released
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          released=false
+          if err="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" 2>&1 >/dev/null)"; then
+            released=true
+          elif gh release view "v${VERSION}" >/dev/null 2>&1; then
+            released=true
+          elif ! grep -qi "not found" <<< "${err}"; then
+            echo "::warning::Could not read ${IMAGE}:${VERSION} from the registry and no release v${VERSION} exists; treating ${VERSION} as unreleased."
+          fi
+          short="${GITHUB_SHA::7}"
+          if [ "${released}" = "true" ]; then
+            echo "::notice::${VERSION} is already released, so its tags stay unchanged. This build is published as sha-${short} and edge only; bump VERSION (and pom.xml) to release it."
+            label_version="${VERSION}+edge.${short}"
+          else
+            label_version="${VERSION}"
+          fi
+          {
+            echo "released=${released}"
+            echo "label_version=${label_version}"
+            echo "tags<<EOF_TAGS"
+            if [ "${released}" = "true" ]; then
+              echo "${IMAGE}:edge"
+            else
+              echo "${IMAGE}:${VERSION}"
+              echo "${IMAGE}:${MINOR}"
+              echo "${IMAGE}:latest"
+            fi
+            echo "${IMAGE}:sha-${GITHUB_SHA}"
+            echo "EOF_TAGS"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ steps.released.outputs.tags }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.released.outputs.label_version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.title=waitlist-service
+            org.opencontainers.image.description=Course waitlist service: enroll, drop and FIFO waitlist promotion for one course offering
+          cache-from: type=gha,scope=release-image
+          cache-to: type=gha,scope=release-image,mode=max
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ steps.name.outputs.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+
+  scan:
+    name: scan
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+      # The GHCR package is private until owner action O8 makes it public.
+      packages: read
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # trivy-action has no major tag; pinned to the commit of v0.36.0.
+      - name: Trivy scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ needs.publish.outputs.image }}@${{ needs.publish.outputs.digest }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          format: sarif
+          output: trivy-results.sarif
+          limit-severities-for-sarif: true
+
+      - name: Upload SARIF to code scanning
+        if: ${{ always() && hashFiles('trivy-results.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-image
+
+  # Only a build that pushed the version tags becomes a GitHub Release.
+  release:
+    name: release
+    needs: [version, publish, scan]
+    if: ${{ needs.publish.outputs.released == 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      MINOR: ${{ needs.version.outputs.minor }}
+      IMAGE: ${{ needs.publish.outputs.image }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check for an existing release
+        id: existing
+        run: |
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "::notice::Release v${VERSION} already exists; left unchanged."
+            echo "exists=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "exists=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - uses: actions/setup-java@v6
+        if: ${{ steps.existing.outputs.exists == 'false' }}
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Build the jar
+        if: ${{ steps.existing.outputs.exists == 'false' }}
+        run: |
+          mvn -B --no-transfer-progress -DskipTests package
+          mkdir -p dist
+          cp target/course-waitlist.jar "dist/course-waitlist-${VERSION}.jar"
+          (cd dist && sha256sum "course-waitlist-${VERSION}.jar" > "course-waitlist-${VERSION}.jar.sha256")
+          cat "dist/course-waitlist-${VERSION}.jar.sha256"
+
+      - name: Write release notes
+        if: ${{ steps.existing.outputs.exists == 'false' }}
+        run: |
+          {
+            if [ -f "docs/releases/${VERSION}.md" ]; then
+              cat "docs/releases/${VERSION}.md"
+              echo
+            fi
+            echo "## Container image"
+            echo
+            echo "Multi-architecture (linux/amd64, linux/arm64), with an SBOM and a build provenance attestation, scanned by Trivy."
+            echo
+            echo "| Tag | Pull |"
+            echo "|---|---|"
+            for tag in "${VERSION}" "${MINOR}" latest "sha-${GITHUB_SHA}"; do
+              echo "| \`${tag}\` | \`docker pull ${IMAGE}:${tag}\` |"
+            done
+            echo
+            echo "Digest: \`${DIGEST}\`"
+            echo
+            echo "Verify the provenance: \`gh attestation verify oci://${IMAGE}@${DIGEST} -R ${GITHUB_REPOSITORY}\`"
+            echo
+            echo "## Jar"
+            echo
+            echo "\`course-waitlist-${VERSION}.jar\` (runnable: \`java -jar course-waitlist-${VERSION}.jar\`), SHA-256 in \`course-waitlist-${VERSION}.jar.sha256\`."
+            echo
+          } > release-notes.md
+
+      - name: Create the GitHub Release
+        if: ${{ steps.existing.outputs.exists == 'false' }}
+        run: |
+          flags=()
+          if [[ "${VERSION}" == 0.* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "v${VERSION}" \
+            "dist/course-waitlist-${VERSION}.jar" \
+            "dist/course-waitlist-${VERSION}.jar.sha256" \
+            --title "v${VERSION}" \
+            --target "${GITHUB_SHA}" \
+            --notes-file release-notes.md \
+            --generate-notes \
+            "${flags[@]}"
+
+  verify-published:
+    name: verify-published
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      IMAGE: ${{ needs.publish.outputs.image }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+      RELEASED: ${{ needs.publish.outputs.released }}
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The tags this run pushed must point at its digest: sha-<commit> always,
+      # plus <version> for a new release or edge for a build of a released version.
+      - name: Pull the published image by digest
+        run: |
+          if [ "${RELEASED}" = "true" ]; then
+            tags=("sha-${GITHUB_SHA}" edge)
+          else
+            tags=("sha-${GITHUB_SHA}" "${VERSION}")
+          fi
+          for tag in "${tags[@]}"; do
+            resolved="$(docker buildx imagetools inspect "${IMAGE}:${tag}" --format '{{json .Manifest}}' \
+              | python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])')"
+            if [ "${resolved}" != "${DIGEST}" ]; then
+              echo "::error::${IMAGE}:${tag} resolves to ${resolved}, expected ${DIGEST}"
+              exit 1
+            fi
+            echo "${IMAGE}:${tag} -> ${DIGEST}"
+          done
+          docker pull "${IMAGE}@${DIGEST}"
+
+      # The password is generated here, masked and never echoed (rule 5).
+      - name: Start PostgreSQL and the published image
+        run: |
+          pw="$(openssl rand -hex 24)"
+          echo "::add-mask::${pw}"
+          docker network create waitlist-verify >/dev/null
+          POSTGRES_PASSWORD="${pw}" docker run -d --name verify-db --network waitlist-verify \
+            -e POSTGRES_DB=waitlist -e POSTGRES_USER=waitlist -e POSTGRES_PASSWORD \
+            --health-cmd "pg_isready -h 127.0.0.1 -U waitlist -d waitlist" \
+            --health-interval 2s --health-timeout 3s --health-retries 30 \
+            postgres:16-alpine >/dev/null
+          deadline=$((SECONDS + 60))
+          until [ "$(docker inspect -f '{{.State.Health.Status}}' verify-db)" = "healthy" ]; do
+            if [ "${SECONDS}" -ge "${deadline}" ]; then
+              echo "::error::PostgreSQL did not become healthy within 60 s"
+              exit 1
+            fi
+            sleep 2
+          done
+          # S1-07: once the image requires authentication, generate a throwaway
+          # HMAC key here and pass the auth variables by name (never echo values):
+          #   key="$(openssl rand -base64 48)"
+          #   echo "::add-mask::${key}"
+          #   export AUTH_HMAC_SECRET="${key}" AUTH_ISSUER=waitlist-verify AUTH_AUDIENCE=waitlist-api
+          #   echo "AUTH_HMAC_SECRET=${key}" >> "${GITHUB_ENV}"   (for the token step below)
+          # and add to the docker run line below:
+          #   -e AUTH_ISSUER -e AUTH_AUDIENCE -e AUTH_HMAC_SECRET
+          DB_PASSWORD="${pw}" docker run -d --name verify-api --network waitlist-verify -p 8080:8080 \
+            -e DATABASE_URL=jdbc:postgresql://verify-db:5432/waitlist \
+            -e DB_USER=waitlist -e DB_PASSWORD \
+            -e PREREQUISITES=CS101 \
+            "${IMAGE}@${DIGEST}" >/dev/null
+
+      - name: Health, register and enroll
+        run: |
+          deadline=$((SECONDS + 60))
+          code=""
+          until [ "${code}" = "200" ]; do
+            if [ "${SECONDS}" -ge "${deadline}" ]; then
+              echo "::error::GET /v1/health did not return 200 within 60 s"
+              exit 1
+            fi
+            sleep 2
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/v1/health || true)"
+          done
+          echo "GET /v1/health -> ${code}"
+          # S1-07: mint dev tokens with DevTokenCli from the published image and
+          # mask them before use, for example:
+          #   admin="$(docker run --rm -e AUTH_HMAC_SECRET -e AUTH_ISSUER -e AUTH_AUDIENCE \
+          #     --entrypoint java "${IMAGE}@${DIGEST}" -cp /app/app.jar \
+          #     com.assessment.waitlist.security.DevTokenCli ci-admin ADMIN)"
+          #   echo "::add-mask::${admin}"
+          # then a LEARNER token for ci-learner, and send
+          #   -H "Authorization: Bearer ${admin}"   on the learner PUT and
+          #   -H "Authorization: Bearer ${learner}" on the enroll PUT.
+          code="$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
+            "http://localhost:8080/v1/learners/ci-learner?completedCourses=CS101")"
+          echo "PUT /v1/learners/ci-learner -> ${code}"
+          if [ "${code}" != "200" ]; then
+            echo "::error::Registering the learner returned ${code}, expected 200"
+            exit 1
+          fi
+          code="$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
+            http://localhost:8080/v1/offering/enrollments/ci-learner)"
+          echo "PUT /v1/offering/enrollments/ci-learner -> ${code}"
+          if [ "${code}" != "201" ]; then
+            echo "::error::Enrolling the learner returned ${code}, expected 201"
+            exit 1
+          fi
+
+      - name: Container logs (on failure)
+        if: failure()
+        run: |
+          docker logs verify-api || true
+          docker logs verify-db 2>&1 | tail -n 50 || true
+
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f verify-api verify-db >/dev/null 2>&1 || true
+          docker network rm waitlist-verify >/dev/null 2>&1 || true
