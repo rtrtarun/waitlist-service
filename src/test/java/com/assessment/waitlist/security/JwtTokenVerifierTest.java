@@ -52,8 +52,10 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -77,7 +79,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 class JwtTokenVerifierTest {
     private static final String ISS = "https://idp.test/realm";
     private static final String AUD = "waitlist-api";
-    private static final String SECRET = "0123456789abcdef0123456789abcdef-test-only"; // 42 bytes, test only
+    private static final String SECRET = randomSecret(); // generated per run, never a fixed public string
+
+    private static String randomSecret() {
+        byte[] bytes = new byte[48];
+        new SecureRandom().nextBytes(bytes);
+        return Base64.getEncoder().encodeToString(bytes);
+    }
     private static final URL JWKS_URL = url("https://idp.example.invalid/jwks.json");
 
     private static final RSAKey RSA = rsa("rsa-1");
@@ -675,6 +683,24 @@ class JwtTokenVerifierTest {
         IllegalArgumentException fromEnv = assertThrows(IllegalArgumentException.class,
                 () -> JwtTokenVerifier.fromConfig(env));
         assertEquals("Invalid configuration: AUTH_ROLES_CLAIM has an invalid value.", fromEnv.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"iss", "sub", "aud", "exp", "nbf", "iat", "jti", "/sub", "/aud/0", "/iss/roles", "/jti"})
+    void rolesClaimStartingAtARegisteredClaimIsRejectedAtConstruction(String rolesClaim) {
+        Map<String, String> env = hmacEnv();
+        env.put("AUTH_ROLES_CLAIM", rolesClaim);
+        IllegalArgumentException fromEnv = assertThrows(IllegalArgumentException.class,
+                () -> JwtTokenVerifier.fromConfig(env));
+        assertEquals("Invalid configuration: AUTH_ROLES_CLAIM must not start at a registered claim"
+                + " (iss, sub, aud, exp, nbf, iat, jti).", fromEnv.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> JwtTokenVerifier.hmac(SECRET, ISS, AUD, rolesClaim));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/realm_access/sub", "/roles/iss", "subject", "Sub", "iss2", "/data/exp"})
+    void registeredClaimNamesDeeperInThePathOrOnlyAsPrefixesAreAllowed(String rolesClaim) {
+        JwtTokenVerifier.hmac(SECRET, ISS, AUD, rolesClaim);
     }
 
     @Test

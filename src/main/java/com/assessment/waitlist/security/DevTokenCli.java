@@ -78,9 +78,18 @@ public final class DevTokenCli {
     /**
      * Mints a signed token for {@code subject} with {@code roles}, valid from now for {@code ttl}.
      *
-     * @throws IllegalArgumentException if the configuration is missing or invalid (message names variables only)
+     * <p>{@code clock} must be near real time: the self-check at the end verifies the token with the
+     * verifier, which judges {@code exp} and {@code iat} against the wall clock (with 60 s skew), so a
+     * token minted with a clock far in the past or future is refused here.
+     *
+     * @throws IllegalArgumentException if {@code ttl} is outside 1 minute to {@value #MAX_TTL_MINUTES} minutes,
+     *         or the configuration is missing or invalid (message names variables only)
      */
     public static String mint(Map<String, String> env, String subject, Set<Role> roles, Duration ttl, Clock clock) {
+        if (ttl == null || ttl.compareTo(Duration.ofMinutes(1)) < 0
+                || ttl.compareTo(Duration.ofMinutes(MAX_TTL_MINUTES)) > 0) {
+            throw new IllegalArgumentException("Invalid ttl: use a lifetime from 1 to " + MAX_TTL_MINUTES + " minutes.");
+        }
         String secret = env.get(JwtTokenVerifier.ENV_HMAC_SECRET);
         if (secret == null || secret.isBlank()) {
             throw new IllegalArgumentException("Invalid configuration: " + JwtTokenVerifier.ENV_HMAC_SECRET
@@ -134,7 +143,10 @@ public final class DevTokenCli {
     }
 
     private static String subject(String arg) {
-        if (arg.isBlank() || !arg.equals(arg.strip())) {
+        // the verifier's own rule (Java whitespace or a Unicode space such as NBSP at either end), so a
+        // subject it would refuse is a usage error here rather than a failed self-check
+        if (arg.isBlank() || JwtTokenVerifier.isPadding(arg.charAt(0))
+                || JwtTokenVerifier.isPadding(arg.charAt(arg.length() - 1))) {
             throw new UsageException("Invalid subject: it must be non-blank without surrounding whitespace.");
         }
         return arg;

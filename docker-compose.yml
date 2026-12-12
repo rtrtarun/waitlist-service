@@ -31,7 +31,8 @@ services:
       AUTH_HMAC_SECRET: ${AUTH_HMAC_SECRET:?set AUTH_HMAC_SECRET in .env (see .env.example)}
       AUTH_ROLES_CLAIM: ${AUTH_ROLES_CLAIM:-roles}
     ports:
-      - "8080:8080"
+      # Loopback only: the dev-token setup (shared HMAC secret) must not be reachable from the network.
+      - "127.0.0.1:8080:8080"
 
   # Throwaway database for the test suite (TRUNCATEs tables), isolated from the app's db.
   testdb:

@@ -226,7 +226,7 @@ REGISTRAR=$(mint reg1 REGISTRAR)
 ADA=$(mint ada LEARNER)           # the token subject is the learner id
 ```
 
-The token is the only thing the tool prints. It is signed with `AUTH_HMAC_SECRET`, expires after the given minutes (default 60, at most 1440), and is for local development only. With a JDK on the host you can run the same class straight from the jar: `AUTH_ISSUER=... AUTH_AUDIENCE=... AUTH_HMAC_SECRET=... java -cp target/course-waitlist.jar com.assessment.waitlist.security.DevTokenCli ada LEARNER`.
+The token is the only thing the tool prints. It is signed with `AUTH_HMAC_SECRET`, expires after the given minutes (default 60, at most 1440), and is for local development only. With a JDK on the host you can run the same class straight from the jar. Load the settings from `.env` into the shell, so the secret never appears on a command line: `set -a; . ./.env; set +a; java -cp target/course-waitlist.jar com.assessment.waitlist.security.DevTokenCli ada LEARNER`.
 
 **In memory, without Docker** (needs JDK 21 and Maven; the auth variables are still required):
 
@@ -242,6 +242,8 @@ CAPACITY=2 PREREQUISITES=CS101 java -jar target/course-waitlist.jar
 mvn -q compile
 java -cp target/classes com.assessment.waitlist.cli.WaitlistDemoCli
 ```
+
+The Compose file publishes the API on `127.0.0.1:8080` only (loopback), so it is reachable from this machine and not from the network. **Warning: do not expose this dev-token setup beyond your machine** (no port forwarding, tunnels or `0.0.0.0` binding): anyone holding `AUTH_HMAC_SECRET` can mint an ADMIN token.
 
 Stop the stack with `docker compose down`. **Do not add `-v`** unless you mean to delete the database volume.
 

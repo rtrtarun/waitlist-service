@@ -89,6 +89,8 @@ public final class JwtTokenVerifier implements TokenVerifier {
     static final int JWKS_SIZE_LIMIT_BYTES = 50 * 1024;
     static final long JWKS_REFRESH_MIN_INTERVAL_MS = 30_000;
     static final String DEFAULT_ROLES_CLAIM = "roles";
+    /** Registered claims (RFC 7519 4.1): the roles must never be read from, or minted into, one of these. */
+    private static final Set<String> REGISTERED_CLAIMS = Set.of("iss", "sub", "aud", "exp", "nbf", "iat", "jti");
 
     static final String ENV_ISSUER = "AUTH_ISSUER";
     static final String ENV_AUDIENCE = "AUTH_AUDIENCE";
@@ -224,7 +226,7 @@ public final class JwtTokenVerifier implements TokenVerifier {
     }
 
     /** Java whitespace (tab, newline, ASCII and most Unicode spaces) or any Unicode space separator (NBSP). */
-    private static boolean isPadding(char c) {
+    static boolean isPadding(char c) {
         return Character.isWhitespace(c) || Character.isSpaceChar(c);
     }
 
@@ -337,8 +339,8 @@ public final class JwtTokenVerifier implements TokenVerifier {
 
     /**
      * A plain claim name selects one top-level claim; a value starting with "/" is a JSON Pointer
-     * (RFC 6901). Null or blank means the default. Names with surrounding whitespace and pointers
-     * with a bad "~" escape are rejected.
+     * (RFC 6901). Null or blank means the default. Names with surrounding whitespace, pointers
+     * with a bad "~" escape, and paths whose first segment is a registered claim are rejected.
      */
     static List<String> rolesPath(String rolesClaim, String name) {
         if (rolesClaim == null || rolesClaim.isBlank()) {
@@ -348,7 +350,7 @@ public final class JwtTokenVerifier implements TokenVerifier {
             throw invalid(name);
         }
         if (!rolesClaim.startsWith("/")) {
-            return List.of(rolesClaim);
+            return List.of(notRegistered(rolesClaim, name));
         }
         List<String> steps = new ArrayList<>();
         for (String raw : rolesClaim.substring(1).split("/", -1)) {
@@ -360,7 +362,17 @@ public final class JwtTokenVerifier implements TokenVerifier {
             }
             steps.add(raw.replace("~1", "/").replace("~0", "~"));
         }
+        notRegistered(steps.get(0), name);
         return Collections.unmodifiableList(steps);
+    }
+
+    /** A roles path that starts at a registered claim could read identity or validity data as roles. */
+    private static String notRegistered(String firstSegment, String name) {
+        if (REGISTERED_CLAIMS.contains(firstSegment)) {
+            throw new IllegalArgumentException("Invalid configuration: " + name
+                    + " must not start at a registered claim (iss, sub, aud, exp, nbf, iat, jti).");
+        }
+        return firstSegment;
     }
 
     private static byte[] secretBytes(String secret, String name) {

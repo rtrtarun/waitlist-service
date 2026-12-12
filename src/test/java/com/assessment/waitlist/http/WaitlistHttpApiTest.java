@@ -459,6 +459,16 @@ class WaitlistHttpApiTest {
     }
 
     @Test
+    void learnerGets403BeforeAnyValidationOfTheQueryOrTheId() throws Exception {
+        for (String path : new String[] {"/v1/learners/a?completedCourses=%0Abad,%FF", "/v1/learners/a?completedCourses=%20",
+                "/v1/learners/a?completedCourses=%20x%20", "/v1/learners/%0A?completedCourses=CS101"}) {
+            HttpResponse<String> res = sendAs(learnerA, "PUT", path);
+            assert403(res);
+            assertFalse(res.body().contains("bad"));
+        }
+    }
+
+    @Test
     void denialsChangeNothing() throws Exception {
         learner("a", "CS101");
         learner("b", "CS101");
