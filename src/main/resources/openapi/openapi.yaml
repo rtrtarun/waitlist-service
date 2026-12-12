@@ -9,6 +9,12 @@ info:
     ineligible waitlisted learner is skipped but keeps their queue position.
     Domain outcomes are returned as status codes in the body; every non-success outcome
     leaves state unchanged.
+
+    Error media types: domain outcomes (EnrollResult and DropResult, including their 400, 404, 409
+    and 422) are application/json and clients read the body status field. Every other error (learner
+    setup validation 400, unknown path 404, 405 with an Allow header, 500) is RFC 9457
+    application/problem+json with the Problem schema. A malformed request URI (for example a bad
+    percent-escape) can receive a plain-HTML 400 from the server itself, before the application runs.
 servers:
   - url: http://localhost:8080
 tags:
@@ -169,17 +175,17 @@ components:
         type: string
   responses:
     BadRequest:
-      description: Invalid input
+      description: Invalid input (problem details, code BAD_REQUEST)
       content:
-        application/json:
+        application/problem+json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: '#/components/schemas/Problem'
     InternalError:
-      description: Unexpected server error (no state is changed by the failed request)
+      description: Unexpected server error (problem details, code INTERNAL_ERROR; no state is changed by the failed request)
       content:
-        application/json:
+        application/problem+json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: '#/components/schemas/Problem'
   schemas:
     EnrollStatus:
       type: string
@@ -266,16 +272,23 @@ components:
           type: array
           items:
             type: string
-    Error:
+    Problem:
       type: object
-      required: [error]
+      description: RFC 9457 problem details for non-domain errors.
+      required: [type, title, status, detail, code]
       properties:
-        error:
-          type: object
-          required: [code, message]
-          properties:
-            code:
-              type: string
-              example: BAD_REQUEST
-            message:
-              type: string
+        type:
+          type: string
+          example: urn:waitlist:problem:not-found
+        title:
+          type: string
+          example: Not Found
+        status:
+          type: integer
+          example: 404
+        detail:
+          type: string
+          example: No such resource.
+        code:
+          type: string
+          example: NOT_FOUND

@@ -24,6 +24,7 @@ import java.util.concurrent.Executors;
 public final class WaitlistHttpServer {
     private static final System.Logger LOG = System.getLogger(WaitlistHttpServer.class.getName());
     private static final String JSON = "application/json; charset=utf-8";
+    private static final String PROBLEM_JSON = "application/problem+json; charset=utf-8";
     private static final int MAX_BODY_BYTES = 8192;
 
     private final CourseOfferingService service;
@@ -54,15 +55,26 @@ public final class WaitlistHttpServer {
     }
 
     private void handle(HttpExchange ex) throws IOException {
-        try (ex) {
+        // The exchange is closed only after the response (or the 500) has been sent.
+        try {
             try (InputStream in = ex.getRequestBody()) {
                 in.readNBytes(MAX_BODY_BYTES); // bodies are not used; bound what we read
             }
             route(ex);
         } catch (RuntimeException e) {
-            LOG.log(System.Logger.Level.ERROR, "Unhandled error serving request", e);
-            send(ex, 500, Json.error("INTERNAL_ERROR", "Unexpected server error."));
+            // Class name only: messages and stack traces can carry raw ids (rule 5).
+            LOG.log(System.Logger.Level.ERROR, "Unhandled error serving request: {0}", e.getClass().getName());
+            internalError(ex);
+        } finally {
+            ex.close();
         }
+    }
+
+    private void internalError(HttpExchange ex) throws IOException {
+        if (ex.getResponseCode() != -1) {
+            return; // headers already sent; nothing more can be written
+        }
+        problem(ex, 500, "Internal Server Error", "INTERNAL_ERROR", "Unexpected server error.");
     }
 
     private void route(HttpExchange ex) throws IOException {
@@ -129,7 +141,7 @@ public final class WaitlistHttpServer {
             var learner = directory.registerLearner(learnerId, courses);
             send(ex, 200, Json.learner(learner));
         } catch (IllegalArgumentException e) {
-            send(ex, 400, Json.error("BAD_REQUEST", e.getMessage()));
+            problem(ex, 400, "Bad Request", "BAD_REQUEST", e.getMessage());
         }
     }
 
@@ -143,17 +155,17 @@ public final class WaitlistHttpServer {
 
     private void methodNotAllowed(HttpExchange ex, String allowed) throws IOException {
         ex.getResponseHeaders().set("Allow", allowed);
-        send(ex, 405, Json.error("METHOD_NOT_ALLOWED", "Allowed: " + allowed));
+        problem(ex, 405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Allowed: " + allowed);
     }
 
     private void notFound(HttpExchange ex) throws IOException {
-        send(ex, 404, Json.error("NOT_FOUND", "No such resource."));
+        problem(ex, 404, "Not Found", "NOT_FOUND", "No such resource.");
     }
 
     private void sendContract(HttpExchange ex) throws IOException {
         try (InputStream in = WaitlistHttpServer.class.getResourceAsStream("/openapi/openapi.yaml")) {
             if (in == null) {
-                send(ex, 500, Json.error("INTERNAL_ERROR", "Contract not packaged."));
+                internalError(ex);
                 return;
             }
             byte[] body = in.readAllBytes();
@@ -164,8 +176,16 @@ public final class WaitlistHttpServer {
     }
 
     private void send(HttpExchange ex, int status, String json) throws IOException {
+        write(ex, status, JSON, json);
+    }
+
+    private void problem(HttpExchange ex, int status, String title, String code, String detail) throws IOException {
+        write(ex, status, PROBLEM_JSON, Json.problem(status, title, code, detail));
+    }
+
+    private void write(HttpExchange ex, int status, String contentType, String json) throws IOException {
         byte[] body = json.getBytes(StandardCharsets.UTF_8);
-        ex.getResponseHeaders().set("Content-Type", JSON);
+        ex.getResponseHeaders().set("Content-Type", contentType);
         ex.sendResponseHeaders(status, body.length);
         ex.getResponseBody().write(body);
     }
