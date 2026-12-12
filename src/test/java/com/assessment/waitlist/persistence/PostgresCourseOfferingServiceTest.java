@@ -24,8 +24,7 @@ class PostgresCourseOfferingServiceTest extends CourseOfferingServiceTest {
     @BeforeAll
     static void openPool() {
         ds = Database.createPool(System.getenv("TEST_DATABASE_URL"),
-                System.getenv().getOrDefault("TEST_DATABASE_USER", "waitlist"),
-                System.getenv().getOrDefault("TEST_DATABASE_PASSWORD", "waitlist"), 10);
+                TestDatabaseEnv.user(), TestDatabaseEnv.password(), 10);
         Database.migrate(ds);
     }
 

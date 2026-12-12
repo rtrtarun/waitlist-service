@@ -15,6 +15,7 @@ import com.assessment.waitlist.model.OfferingSnapshot;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.IntStream;
 import net.jqwik.api.Arbitraries;
@@ -70,20 +71,58 @@ public abstract class CourseOfferingServiceProperties {
     @Property
     void storeMatchesReferenceAfterEveryAction(@ForAll("scenarios") Scenario scenario) {
         Run run = start(scenario);
-        boolean promoted = false;
-        boolean skipped = false;
+        DropStats stats = new DropStats();
         for (Action action : scenario.actions()) {
-            Object result = run.apply(action);
-            if (result instanceof DropResult d && d.status() == DropStatus.DROPPED) {
-                promoted |= d.promotedLearnerId().isPresent();
-                skipped |= !d.skippedLearnerIds().isEmpty();
+            if (run.apply(action) instanceof DropResult d) {
+                stats.record(d);
             }
         }
-        // Generator health: a run that rarely promotes would prove little. Thresholds sit far below the observed
-        // rates (about 27% promotion; skip-and-retain about 4%, reported only, as 100 tries cannot gate it reliably).
-        Statistics.label("promotion happened").collect(promoted)
+        // Generator health: the promotion gate sits far below its observed rate (about 22%). Skip-and-retain is
+        // reported only: random sequences reach it in about 4% of tries (too rare to gate at 100 tries), so the
+        // pressure property below is what exercises and gates it.
+        Statistics.label("promotion happened").collect(stats.promoted)
                 .coverage(c -> c.check(true).percentage(p -> p >= 10));
-        Statistics.label("skip-and-retain happened").collect(skipped);
+        Statistics.label("skip-and-retain happened").collect(stats.skipped);
+        Statistics.label("skipped learner later promoted").collect(stats.skippedThenPromoted);
+    }
+
+    /**
+     * Skip-and-retain, checked without the oracle and aimed at: a full offering with two to four learners queued,
+     * then a random mix of revokes (of waitlisted learners), re-grants, drops and enrolls. After every drop that
+     * frees a seat, the skipped learners are exactly the ones ahead of the promoted learner (all of the waitlist if
+     * nobody is promoted), they all stay on the waitlist in their old order, and nobody else moves. The oracle
+     * comparison runs on every action as well.
+     */
+    @Property
+    void skippedLearnersKeepTheirPlaceAndCanBePromotedLater(@ForAll("pressureScenarios") PressureScenario scenario) {
+        Run run = start(scenario.opening());
+        DropStats stats = new DropStats();
+        for (Step step : scenario.steps()) {
+            OfferingSnapshot before = run.service.getSnapshot();
+            Optional<Action> action = step.resolve(before, scenario.learnerIds());
+            if (action.isEmpty()) {
+                continue;
+            }
+            Object result = run.apply(action.get());
+            if (result instanceof DropResult d && d.status() == DropStatus.DROPPED) {
+                stats.record(d);
+                OfferingSnapshot after = run.service.getSnapshot();
+                List<String> queue = before.waitlistIds();
+                int promotedAt = d.promotedLearnerId().map(queue::indexOf).orElse(queue.size());
+                assertEquals(queue.subList(0, promotedAt), d.skippedLearnerIds(),
+                        "skipped learners are not exactly those ahead of the promoted learner");
+                List<String> expectedQueue = new ArrayList<>(queue);
+                d.promotedLearnerId().ifPresent(expectedQueue::remove);
+                assertEquals(expectedQueue, after.waitlistIds(), "a drop dropped or reordered a waitlisted learner");
+            }
+        }
+        // Observed: skip-and-retain in about 68% of tries, a skipped learner later promoted in about 22%. The gates
+        // sit far below that (more than 7 and 4 standard deviations at 100 tries), so they fail only if the
+        // generator stops reaching these cases.
+        Statistics.label("pressure: skip-and-retain happened").collect(stats.skipped)
+                .coverage(c -> c.check(true).percentage(p -> p >= 30));
+        Statistics.label("pressure: skipped learner later promoted").collect(stats.skippedThenPromoted)
+                .coverage(c -> c.check(true).percentage(p -> p >= 3));
     }
 
     @Property
@@ -132,8 +171,21 @@ public abstract class CourseOfferingServiceProperties {
         run.applyAll(scenario.actions());
         String learnerId = scenario.learnerIds().get(pick % scenario.learnerIds().size());
 
-        run.apply(new Register(learnerId, true, extraCourses)); // eligible from here on
-        run.apply(new Enroll(learnerId)); // present: enrolled or waitlisted, whatever happened before
+        // Everyone is eligible from here on and tries to enroll, so everyone is present (enrolled or waitlisted) and
+        // the waitlist is non-empty whenever there are more learners than seats. People already present keep their
+        // place; the others queue after them.
+        for (String id : scenario.learnerIds()) {
+            run.apply(new Register(id, true, extraCourses));
+            run.apply(new Enroll(id));
+        }
+        // The tail check proves little when the learner was already last or nobody waited: record whether someone
+        // was queued behind the learner (an enrolled learner counts when the waitlist is not empty, as their drop
+        // promotes the head and their return then joins behind it).
+        OfferingSnapshot present = run.service.getSnapshot();
+        int waitlistIndex = present.waitlistIds().indexOf(learnerId);
+        boolean someoneBehind = waitlistIndex >= 0
+                ? waitlistIndex < present.waitlistIds().size() - 1
+                : !present.waitlistIds().isEmpty();
         run.apply(new Drop(learnerId));
         EnrollResult again = (EnrollResult) run.apply(new Enroll(learnerId));
 
@@ -146,7 +198,9 @@ public abstract class CourseOfferingServiceProperties {
             assertEquals(learnerId, after.enrolledIds().getLast(), "re-enrolled learner is not the last enrolled");
         }
         Statistics.label("re-enroll outcome").collect(again.status())
-                .coverage(c -> c.check(EnrollStatus.WAITLISTED).percentage(p -> p >= 10)); // observed about 49%
+                .coverage(c -> c.check(EnrollStatus.WAITLISTED).percentage(p -> p >= 10));
+        Statistics.label("someone was behind the learner before the drop").collect(someoneBehind)
+                .coverage(c -> c.check(true).percentage(p -> p >= 10));
     }
 
     // ---- replay against store and oracle ----
@@ -247,7 +301,10 @@ public abstract class CourseOfferingServiceProperties {
     @Provide
     Arbitrary<Scenario> scenarios() {
         Arbitrary<Integer> capacity = Arbitraries.integers().between(1, 4);
-        Arbitrary<Set<String>> prerequisites = Arbitraries.of(COURSES).set().ofMaxSize(2);
+        // With no prerequisites every registered learner is always eligible and nobody can be skipped, so that case
+        // keeps a small share (1 in 8) while the rest of the scenarios have one or two.
+        Arbitrary<Set<String>> prerequisites = Arbitraries.frequencyOf(
+                Tuple.of(7, nonEmptyPrerequisites()), Tuple.of(1, Arbitraries.just(Set.<String>of())));
         Arbitrary<Integer> learnerCount = Arbitraries.integers().between(3, MAX_LEARNERS);
         // Actions draw from all MAX_LEARNERS ids and are folded onto the first learnerCount afterwards. A flatMap
         // over learnerCount would build a fresh list generator per value, which mostly yields very short lists.
@@ -259,6 +316,50 @@ public abstract class CourseOfferingServiceProperties {
                 Tuple.of(6, Start.ELIGIBLE), Tuple.of(2, Start.INELIGIBLE), Tuple.of(1, Start.UNREGISTERED))
                 .list().ofSize(MAX_LEARNERS);
         return Combinators.combine(capacity, prerequisites, learnerCount, starts, actions).as(Scenario::of);
+    }
+
+    private static Arbitrary<Set<String>> nonEmptyPrerequisites() {
+        return Arbitraries.of(COURSES).set().ofMinSize(1).ofMaxSize(2);
+    }
+
+    /**
+     * Skip-and-retain under pressure: capacity 1 to 3 plus two to four queued learners, then 8 to 24 steps weighted
+     * towards revoking the head of the waitlist, re-granting the head of the waitlist and dropping enrolled ones.
+     */
+    @Provide
+    Arbitrary<PressureScenario> pressureScenarios() {
+        Arbitrary<Integer> capacity = Arbitraries.integers().between(1, 3);
+        Arbitrary<Integer> waiting = Arbitraries.integers().between(2, 4);
+        Arbitrary<Step> step = Combinators.combine(
+                Arbitraries.frequency(
+                        Tuple.of(4, StepKind.REVOKE_HEAD), Tuple.of(2, StepKind.REVOKE_WAITLISTED),
+                        Tuple.of(3, StepKind.REGRANT_HEAD), Tuple.of(1, StepKind.REGRANT_WAITLISTED),
+                        Tuple.of(6, StepKind.DROP_ENROLLED),
+                        Tuple.of(1, StepKind.DROP_WAITLISTED), Tuple.of(2, StepKind.ENROLL_ANY)),
+                Arbitraries.integers().between(0, 11)).as(Step::new);
+        Arbitrary<List<Step>> steps = step.list().ofMinSize(8).ofMaxSize(24)
+                .withSizeDistribution(RandomDistribution.uniform()).withoutEdgeCases();
+        return Combinators.combine(capacity, nonEmptyPrerequisites(), waiting, steps).as(PressureScenario::new);
+    }
+
+    /** What the drops of one try showed, for the generator-health labels. */
+    private static final class DropStats {
+        private boolean promoted;
+        private boolean skipped;
+        private boolean skippedThenPromoted;
+        private final Set<String> retained = new HashSet<>();
+
+        void record(DropResult d) {
+            if (d.status() != DropStatus.DROPPED) {
+                return;
+            }
+            d.promotedLearnerId().ifPresent(id -> {
+                promoted = true;
+                skippedThenPromoted |= retained.remove(id);
+            });
+            skipped |= !d.skippedLearnerIds().isEmpty();
+            retained.addAll(d.skippedLearnerIds());
+        }
     }
 
     /** A learner's directory entry before the action sequence starts. */
@@ -281,7 +382,7 @@ public abstract class CourseOfferingServiceProperties {
     /**
      * Weighted so that offerings fill, waitlists form and promotions happen: most registrations grant the
      * prerequisites, enroll is the most common action, and course updates revoke eligibility half the time so
-     * skip-and-retain is reached.
+     * skip-and-retain is reached (rarely; the pressure property aims at it).
      */
     private Arbitrary<Action> actions(List<String> ids) {
         Arbitrary<String> id = Arbitraries.of(ids);
@@ -320,6 +421,54 @@ public abstract class CourseOfferingServiceProperties {
                 return index < 0 ? a : a.withLearnerId(ids.get(index % learnerCount));
             }).toList();
             return new Scenario(capacity, prerequisites, ids, List.copyOf(setup), folded);
+        }
+
+    }
+
+    /**
+     * A try of the pressure property: {@code capacity + waiting} learners, all registered eligible and enrolled in
+     * order, so the first {@code capacity} hold seats and the others queue; then steps that are resolved against
+     * the live snapshot (so a revoke always hits a waitlisted learner when one exists).
+     */
+    record PressureScenario(int capacity, Set<String> prerequisites, int waiting, List<Step> steps) {
+        List<String> learnerIds() {
+            return idPool(capacity + waiting);
+        }
+
+        /** The offering filled to capacity with {@code waiting} learners queued; {@code actions} is empty. */
+        Scenario opening() {
+            List<String> ids = learnerIds();
+            List<Action> setup = new ArrayList<>();
+            ids.forEach(id -> setup.add(new Register(id, true, Set.of())));
+            ids.forEach(id -> setup.add(new Enroll(id)));
+            return new Scenario(capacity, prerequisites, ids, List.copyOf(setup), List.of());
+        }
+    }
+
+    enum StepKind {
+        REVOKE_HEAD, REVOKE_WAITLISTED, REGRANT_HEAD, REGRANT_WAITLISTED, DROP_ENROLLED, DROP_WAITLISTED, ENROLL_ANY
+    }
+
+    /** One pressure step: what to do and which of the candidates to do it to (taken modulo their number). */
+    record Step(StepKind kind, int pick) {
+        /** The concrete action against the current state, or empty when no learner qualifies. */
+        Optional<Action> resolve(OfferingSnapshot snapshot, List<String> allIds) {
+            return switch (kind) {
+                // a revoke grants no courses, so the learner is surely ineligible afterwards
+                case REVOKE_HEAD -> choose(snapshot.waitlistIds(), 0).map(id -> new UpdateCourses(id, false, Set.of()));
+                case REVOKE_WAITLISTED -> choose(snapshot.waitlistIds(), pick)
+                        .map(id -> new UpdateCourses(id, false, Set.of()));
+                case REGRANT_HEAD -> choose(snapshot.waitlistIds(), 0).map(id -> new UpdateCourses(id, true, Set.of()));
+                case REGRANT_WAITLISTED -> choose(snapshot.waitlistIds(), pick)
+                        .map(id -> new UpdateCourses(id, true, Set.of()));
+                case DROP_ENROLLED -> choose(snapshot.enrolledIds(), pick).map(Drop::new);
+                case DROP_WAITLISTED -> choose(snapshot.waitlistIds(), pick).map(Drop::new);
+                case ENROLL_ANY -> choose(allIds, pick).map(Enroll::new);
+            };
+        }
+
+        private static Optional<String> choose(List<String> candidates, int index) {
+            return candidates.isEmpty() ? Optional.empty() : Optional.of(candidates.get(index % candidates.size()));
         }
     }
 
