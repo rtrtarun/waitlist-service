@@ -1,0 +1,97 @@
+# Implementation Handbook
+
+How the remaining work is built: one task at a time, by an implementer agent working from a brief, checked by `verify` and (for Careful tasks) a reviewer. The designs are fixed in the docs listed below; implementers build them and do not redesign.
+
+## 1. Read first
+| Document | What it fixes |
+|---|---|
+| [../security-design.md](../security-design.md) | Authentication, RBAC + ownership, error contract, logging, test plan (milestone S1) |
+| [../architecture.md](../architecture.md) | Current system: components, flows, contracts, cross-cutting concerns |
+| [../design-spec.md](../design-spec.md) | Domain policy, invariants, concurrency (must not change) |
+| [../production-architecture.md](../production-architecture.md) | Production checklist and gaps (source of milestone H2) |
+| `src/main/resources/openapi/openapi.yaml` | HTTP contract |
+
+Levels: **Routine** = an implementer (Sonnet) can do it from the brief. **Careful** = concurrency, security or transactions; implementer plus the `reviewer` agent, and the brief asks for the concurrency explanation. **Owner** = needs a decision from the repo owner first.
+
+## 2. Owner actions
+| # | Action | Blocks | Until then |
+|---|---|---|---|
+| O1 | Choose the production identity provider: JWKS URL, issuer, audience, and where roles live in its tokens (top-level array, or nested such as `realm_access.roles`) | Production deployment only. If roles are nested, a follow-up task adds a claim-path setting | Local and test use HS256 dev tokens (security-design 4.6) |
+| O2 | Decide whether learners get a self-status endpoint (`GET /v1/offering/enrollments/{learnerId}`, own id only) | A future task, not S1 | Learners learn their status from enroll/drop responses |
+| O3 | Decide on the Spring Boot conversion (production-architecture section 8) | Nothing in S1/H2; both milestones are framework-free | Stay on the JDK HTTP server |
+| O4 | Add a git remote if PRs are wanted | PR step of the `task` workflow | Work stays on local feature branches; no push |
+| O5 | Decide whether `Idempotency-Key` is needed (are there retrying clients?) | H2-07 | Enroll is already safe to repeat (409, no duplicates) |
+
+## 3. Open gaps and constraints
+- The domain core (`CourseOfferingService`, both implementations, the abstract suite of 20 tests) is verified and must not change behaviour. Security wraps it; it does not modify it (security-design SD6, SD7).
+- `GET /v1/offering` returns unbounded lists until H2-01.
+- No local JDK: everything builds and tests in Docker (see `verify`).
+
+## 4. Task backlog
+### Milestone S1: Authentication and authorization (security-design.md)
+| ID | Task | Files | Done when | Level, size | After |
+|---|---|---|---|---|---|
+| S1-01 | **Security model.** Add `Role`, `Permission`, `Principal`, `AccessPolicy` exactly as security-design 5.2, 5.3, 6. Pin `nimbus-jose-jwt` 9.40 in `pom.xml` (used from S1-02) | `pom.xml`; `security/Role.java`, `Permission.java`, `Principal.java`, `AccessPolicy.java`; `test/.../security/AccessPolicyTest.java` | AccessPolicy tests from security-design 10 pass; `verify` green | Routine, S | none |
+| S1-02 | **Token verification.** `TokenVerifier`, `AuthenticationException`, `JwtTokenVerifier` (HMAC, JWKS, `fromConfig`, test-only in-memory key source factory) per security-design 4 | `security/TokenVerifier.java`, `AuthenticationException.java`, `JwtTokenVerifier.java`; `test/.../security/JwtTokenVerifierTest.java` | Every verifier case in security-design 10 has a passing test, including RS256 and `alg: none` | Careful, M | S1-01 |
+| S1-03 | **Application-layer enforcement.** `AccessDeniedException`, `SecuredWaitlistService` per security-design 5.5 and 6; audit log lines per 8 | `security/AccessDeniedException.java`, `SecuredWaitlistService.java`; `test/.../security/SecuredWaitlistServiceTest.java` | Allowed/denied per role for all four methods; a denial leaves domain state unchanged (snapshot before = after) | Careful, S | S1-01 |
+| S1-04 | **Problem Details.** Replace `Json.error` with an RFC 9457 writer; every non-domain error uses `application/problem+json` per security-design 7 (behaviour otherwise unchanged) | `http/Json.java`, `http/WaitlistHttpServer.java`, `openapi.yaml` (`Problem` schema replaces `Error`), `WaitlistHttpApiTest.java` | Existing HTTP tests pass; new assertions on content type and body fields for 404, 405, 400 (learner put), 500 | Routine, S | none |
+| S1-05 | **HTTP authentication and wiring.** Bearer parsing, 401 with `WWW-Authenticate`, public allow-list, check order 1-5 from security-design 5.5, all protected routes go through `SecuredWaitlistService`; 403 mapping. Constructor takes `TokenVerifier` and `SecuredWaitlistService` | `http/WaitlistHttpServer.java`, `http/WaitlistApiApplication.java`, `WaitlistHttpApiTest.java` (update to send tokens; add the HTTP cases from security-design 10) | All HTTP cases in security-design 10 pass, including the ordering cases; no policy logic in `WaitlistHttpServer` | Careful, M | S1-02, S1-03, S1-04 |
+| S1-06 | **Contract.** OpenAPI changes from security-design 9; extend the contract test (roles present; 401 and 403 on every protected route) | `openapi.yaml`, `WaitlistHttpApiTest.java` | Contract test passes; the endpoint matrix in the spec descriptions matches security-design 5.4 | Routine, S | S1-05 |
+| S1-07 | **Config, dev tokens, packaging.** `JwtTokenVerifier.fromConfig(System.getenv())` at startup with fail-fast messages; `DevTokenCli`; Compose `api` gets `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_HMAC_SECRET` (required from `.env`); `.env.example` updated; README quick start shows minting tokens and authenticated curl calls | `http/WaitlistApiApplication.java`, `security/DevTokenCli.java`, `docker-compose.yml`, `.env.example`, `README.md` | `docker compose up -d --build` starts; the README curl sequence works (health without token 200, enroll with learner token 201, snapshot with learner token 403, with registrar 200); startup fails with a clear message when auth vars are missing | Routine, S | S1-05 |
+| S1-08 | **Security review.** Run the `reviewer` agent and `tarun-code-review` (Java equivalents) over the S1 branch; fix findings or record them in section 8 | as findings require | Reviewer reports no Critical findings; remaining items recorded | Careful, S | S1-07 |
+| S1-09 | **Docs sync.** Update architecture.md (scope, components, endpoints with roles, cross-cutting security, status, change record), design-spec.md (interface row), production-architecture.md (AuthN row = done), security-design.md status line, ai-use-log.md entry with the verify output | docs only | Every claim matches the code; test counts quoted from a real `verify` run | Routine, S | S1-08 |
+
+### Milestone H2: Production hardening (production-architecture.md)
+| ID | Task | Files | Done when | Level, size | After |
+|---|---|---|---|---|---|
+| H2-01 | **Paginated waitlist.** Add `GET /v1/offering/waitlist?after=<queueSeq>&limit=<1..100, default 50>` (keyset on `queue_seq`; in-memory uses position) returning ids + `nextAfter`; add `GET /v1/offering/summary` (counts only). Mark the lists in `GET /v1/offering` deprecated in the spec. Both staff-only (`OFFERING_READ`) | services, `SecuredWaitlistService`, HTTP, `openapi.yaml`, tests (both implementations) | Shared tests for paging order, limit bounds (0, 1, 100, 101), empty page; contract test green | Careful, M | S1-09 |
+| H2-02 | **Readiness probe.** `GET /v1/health/ready`: 200 when the store answers a trivial query within 2 s, else 503 (problem+json). Public. Liveness unchanged | HTTP, persistence, compose healthcheck for `api`, `openapi.yaml`, tests | Ready is 503 when PostgreSQL is stopped and 200 after it returns | Routine, S | S1-09 |
+| H2-03 | **Metrics.** `GET /v1/metrics` in Prometheus text format: enroll/drop counts by status, promotions, skipped learners, request latency histogram, Hikari pool gauges. Staff-only or bound to a separate port (decide in the brief: separate port `METRICS_PORT`, no auth) | new `observability` package, HTTP, compose, tests | Counters move as expected in an HTTP test; no learner ids in label values | Routine, M | H2-02 |
+| H2-04 | **Flyway migrations.** Replace `schema.sql` + advisory lock with Flyway: `V1__baseline.sql` (current schema), `V2__audit_columns.sql` (`created_at`, `updated_at` with defaults on all tables). Baseline-on-migrate for existing databases | `pom.xml`, `resources/db/migration/`, `Database.java`, tests | Fresh and existing (pre-Flyway) databases both migrate; PostgreSQL suite green | Careful, M | S1-09 |
+| H2-05 | **Structured logs and request ids.** JSON log lines (one object per line: time, level, logger, message, requestId, subject when known); accept/generate `X-Request-Id` and echo it in responses | HTTP, logging setup, tests | Each request logs one access line with requestId; header echoed; no token in any line | Routine, M | S1-09 |
+| H2-06 | **Testcontainers.** Run the PostgreSQL suite via Testcontainers so `mvn test` needs only Docker; keep the Compose test profile working | `pom.xml`, `PostgresCourseOfferingServiceTest.java` | PostgreSQL tests run without `TEST_DATABASE_URL` when Docker is available; skipped with a clear message otherwise | Routine, S | S1-09 |
+| H2-07 | **Idempotency keys.** Optional `Idempotency-Key` on enroll/drop; same key + same subject + same request within 24 h replays the stored response | persistence (new table), HTTP, `openapi.yaml`, tests | Replay returns the identical status/body; a different request with the same key gets 422 | Owner (O5), then Careful, M | O5, S1-09 |
+| H2-08 | **Database least privilege.** Separate migrator role (DDL) from the app role (DML only on the three tables); Compose creates both | compose init script, `Database.java` config, README | App runs with the DML-only role; a DDL attempt by the app role fails | Careful, S | H2-04 |
+
+## 5. How to hand a task to an implementer
+Give the implementer one task ID at a time (or two from the same milestone touching the same files).
+
+Brief template:
+```text
+Implement task <ID> from docs/implementation/README.md in the course waitlist repository.
+
+Read first:
+- the task row, and the rows it lists under After
+- the design sections the task names (security-design.md / production-architecture.md)
+- docs/implementation/README.md sections 3 and 6
+
+Stay inside the files the task names. Write the tests the task lists.
+Finish by running the verify skill steps and paste the summary lines.
+Report: what you built, test output, departures, and anything in the design
+that was unclear or contradictory. Do not resolve a contradiction by guessing.
+```
+For a Careful task, add: "Explain how the code behaves when two requests (or two API instances) run this at the same time, and what an attacker could try against it."
+
+## 6. Rules (apply to every task)
+1. Domain policy (eligibility, capacity, FIFO, skip-and-retain) lives only in the two `CourseOfferingService` implementations. Do not change their behaviour; their shared tests must pass unchanged.
+2. Authorization lives only in `AccessPolicy`, enforced through `SecuredWaitlistService`. HTTP handlers parse, call one method, and encode. Default deny; public routes only via the explicit allow-list.
+3. Identity comes from the verified token `sub` only, never from a body, query or header.
+4. One lock (in-memory) or one transaction holding the offering row lock (PostgreSQL) per operation. No I/O inside the in-memory lock. Never take a second pooled connection inside a transaction.
+5. Domain failures are statuses in result records. Non-domain errors are RFC 9457 problem+json with fixed detail text. No stack traces, internal reasons, tokens or secrets in responses or logs.
+6. Records are immutable with defensive copies. Validate ids before any lock, query or collection access; `null` never reaches a collection or SQL parameter.
+7. On sequenced sets never call `addFirst`/`addLast` for an element that may exist; promote with `Iterator.remove()`.
+8. New domain behaviour gets a test in the abstract `CourseOfferingServiceTest`; HTTP behaviour in `WaitlistHttpApiTest`; security in `security` tests. Change `openapi.yaml` in the same commit as the route or status change.
+9. Dependencies pinned to exact versions. A new dependency needs a one-line justification in section 8.
+10. Configuration only via environment variables, validated at startup with messages that name variables but never print values. No secret has a default in code.
+11. Run `verify` before reporting. Never report done with a failing or skipped PostgreSQL suite.
+12. Conventional Commits on the local feature branch. Never push or merge. Append an entry to `docs/ai-use-log.md` (ai-use-log skill) for every task.
+
+## 7. Progress
+| Milestone | Status | Notes |
+|---|---|---|
+| Core (domain, HTTP, PostgreSQL, Docker) | Done | 46 tests green in Docker (see ai-use-log Entry 2) |
+| S1 Authentication and authorization | Designed | Tasks S1-01 to S1-09 not started |
+| H2 Production hardening | Designed (task level) | Starts after S1-09 |
+
+## 8. Departures
+Record here any place where the implementation intentionally differs from a design document, with the reason and the task ID. Empty so far.

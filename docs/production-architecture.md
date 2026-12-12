@@ -65,7 +65,7 @@ Domain-specific persistence rules that must survive the migration: one row per l
 ## 6. Layer 4: Security
 | Checklist item | Current | Target | Gap / priority |
 |---|---|---|---|
-| AuthN/AuthZ | **None.** `PUT /v1/learners/{id}` is an open setup endpoint | Spring Security resource server (OAuth2/OIDC JWT). Roles: `LEARNER` (act only on own `learnerId` from the token subject), `REGISTRAR` (drop on behalf, view waitlist), `ADMIN` (learner data); remove the open learner endpoint in favor of an upstream identity/transcript source | Highest-priority gap. Critical |
+| AuthN/AuthZ | **None yet; designed** in [security-design.md](security-design.md) (bearer JWT, RBAC + ownership; tasks S1). `PUT /v1/learners/{id}` is open until then | Spring Security resource server (OAuth2/OIDC JWT). Roles: `LEARNER` (act only on own `learnerId` from the token subject), `REGISTRAR` (drop on behalf, view waitlist), `ADMIN` (learner data); remove the open learner endpoint in favor of an upstream identity/transcript source | Highest-priority gap. Critical |
 | Secrets | Env vars only, never logged, `.env` ignored, Compose requires the password | Secret manager / Kubernetes secrets / Vault injected at runtime; separate DB roles (migration owner vs app user with DML only) | Add least-privilege DB role. Medium |
 | Network and transport | Plain HTTP; no CORS config; parameterized queries everywhere (`PreparedStatement`) | TLS at ingress (or in-app), strict CORS allow-list, security headers, parameterized queries retained | Add TLS and CORS. High |
 
@@ -81,7 +81,7 @@ Domain-specific persistence rules that must survive the migration: one row per l
 Order is by risk reduction per unit of work. Each step keeps the abstract behavioral suite green on both implementations.
 
 **Incremental path (no framework change)**
-1. Authentication and removal/protection of `PUT /v1/learners` (critical gap).
+1. Authentication and authorization per security-design.md (tasks S1-01 to S1-09; critical gap). The remaining steps are tasks H2-01 to H2-08 in implementation/README.md.
 2. Pagination on the waitlist, counts-only snapshot.
 3. RFC 9457 error bodies; readiness probe with a DB check; Prometheus-style metrics.
 4. Flyway baseline from the current `schema.sql`; audit columns.

@@ -1,0 +1,16 @@
+---
+name: task
+description: Hand one course-waitlist task ID (for example S1-02) to the implementer agent using the brief template. Use when the user asks to start, dispatch, or build a task or milestone.
+argument-hint: <task ID, e.g. S1-02>
+---
+
+Task: $ARGUMENTS
+
+1. Find the task row in `docs/implementation/README.md` section 4. If there is no such row, say so and ask what to build. Note its level (Routine, Careful, Owner) and its "After" column.
+2. Stop and ask the user if the level is Owner, if an "After" task is not done (section 7), or if the task depends on an open owner action in section 2.
+3. Create or confirm a local branch for the milestone, for example `feature/s1-auth`. No worktrees; one agent at a time in the main checkout.
+4. Dispatch the `implementer` agent with the brief from section 5, naming this task ID. For a Careful task, dispatch it with a stronger model and add the Careful line from section 5.
+5. When it reports back, run the `verify` skill yourself. Do not trust a reported pass without seeing the output.
+6. For a Careful task, have the `reviewer` agent check the change. Fix or record every finding.
+7. Update section 7 (progress) and record any departure in section 8. Make sure the implementer added an `ai-use-log` entry.
+8. Stop. Do not push or merge (no remote; owner action O4). Report: the commits, the verify output, review findings, and what was not verified.

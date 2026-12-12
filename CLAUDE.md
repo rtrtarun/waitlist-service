@@ -1,43 +1,34 @@
-# Course Waitlist Assessment
+# Course Waitlist Service
 
-Task: see docs/01-problem-statement.md. Guide: docs/02-understanding-guide.md.
+One course offering: enroll, drop, FIFO waitlist promotion. Java 21, Maven, JUnit 5, JDK HTTP server, PostgreSQL (JDBC + HikariCP), Docker. No Spring, ORM or frontend (owner action O3 decides any framework change).
 
-## Stack (no starter supplied -> minimal fallback)
-- Java 21, Maven, JUnit 5. No Spring/ORM/frontend. Scope extended by the owner: JDK-only HTTP API (OpenAPI at src/main/resources/openapi/openapi.yaml), PostgreSQL (JDBC + HikariCP), Docker. The in-memory store remains the reference implementation.
-- Run everything: `docker compose --profile test run --rm tests` (no local JDK needed). Run app: `docker compose up -d --build`.
-- New behavior = new test in the abstract CourseOfferingServiceTest (must pass on both implementations); keep openapi.yaml and HttpStatusMapper in sync (a contract test enforces it). Architecture: docs/architecture.md.
-- In-memory store; one `ReentrantLock` per `InMemoryCourseOfferingService` (not `synchronized`: avoids virtual-thread pinning, explicit scope); `ConcurrentHashMap` inside `InMemoryLearnerDirectory`; state in `SequencedSet` backed by `LinkedHashSet`.
-- Package: `com.assessment.waitlist`. Tests mirror the package under `src/test/java`.
-
-## Rules
-- Policy (fixed, do not make configurable): prerequisites = learner completed all required courses; ineligible learner is rejected on join, and SKIPPED-but-RETAINED (keeps position) at promotion.
-- Waitlist drop: a waitlisted learner who drops gets `REMOVED_FROM_WAITLIST`; no promotion. Re-enroll goes to the tail.
-- Live eligibility: prerequisites are evaluated live via `LearnerDirectory` on both `enroll` and promotion.
-- Full contract: docs/04-architecture-contract.md. Full design: docs/design-spec.md (code and spec must agree).
-- Operations return a result object with a clear status code; never throw for normal business failures; failed ops leave state unchanged.
-- Invariants: enrolled <= capacity; learner appears once across enrolled+waitlist; FIFO; drop+promote atomic.
-- Test first (red-green-refactor). Run: `mvn test`.
-- Log every AI-assisted step in docs/ai-use-log.md as it happens (use the ai-use-log skill). Never put secrets/personal data in prompts or logs.
-
-## Project skills (.claude/skills)
-- waitlist-java-tdd: implement + test workflow
-- waitlist-design-spec: write the design spec
-- ai-use-log: maintain the prompt/use record
-- java-core / java-architect / java-quality: local equivalents of the third-party Java plugins, scoped to this task
-
-## Which existing skill/plugin to use when (see docs/03-tooling-plan.md)
-| Phase | Use |
+## Where things are
+| Need | Read |
 |---|---|
-| Design gate (before code) | project skill `java-architect` |
-| Java style | project skill `java-core` |
-| Review checklist | project skill `java-quality` (then `/code-review high`) |
-| Design spec | project skill `waitlist-design-spec` (export to Word/PDF only if asked: `docx` / `pdf` skills) |
-| Implement + tests | project skill `waitlist-java-tdd` |
-| Concurrency/bug review | `/code-review high` on the diff (focus: lock scope, atomic drop+promote) |
-| Cleanup | `/simplify` after tests are green |
-| Security pass (optional, light) | `/security-review` |
-| AI record | project skill `ai-use-log` |
-Not used (out of scope): dataviz, browser/computer-use, pptx, xlsx, Google skills, claude-api, loop/schedule, ship/steward (no git/GitHub yet).
+| The original assessment | docs/01-problem-statement.md |
+| Domain policy, invariants, concurrency (fixed) | docs/design-spec.md |
+| Current system (components, flows, contracts) | docs/architecture.md |
+| Auth and RBAC design (to implement) | docs/security-design.md |
+| Production target and gaps | docs/production-architecture.md |
+| **Task backlog, rules, brief template, progress** | **docs/implementation/README.md** |
+| HTTP contract | src/main/resources/openapi/openapi.yaml |
+| AI use record (assessment deliverable) | docs/ai-use-log.md |
 
-## Submission checklist
-Code+tests, docs/design-spec.md, docs/ai-use-log.md, README.md (setup + `mvn test`), Limitations section. Keep personal names/paths out of the AI log and prompts.
+## How work is done
+- One task at a time from docs/implementation/README.md section 4, via the `task` skill: `implementer` agent builds it, `verify` checks it, `reviewer` agent reviews Careful tasks.
+- The rules in docs/implementation/README.md section 6 apply to every change. They win over any skill.
+- Designs are fixed. If code and a design document disagree, stop and report; do not guess.
+
+## Non-negotiables (summary of section 6)
+- Domain policy: prerequisites = all required courses completed, evaluated live; ineligible learners are rejected on enroll and skipped-but-retained at promotion; waitlist drop never promotes; failed operations change nothing.
+- Invariants: enrolled <= capacity; one registration per learner; FIFO; drop + promote atomic (in-memory lock / PostgreSQL row lock).
+- Security (once S1 lands): identity from the token `sub` only; authorization only in `AccessPolicy` via `SecuredWaitlistService`; default deny.
+- No secrets, tokens or personal data in code, logs, prompts or the AI log.
+
+## Commands (no local JDK; everything in Docker)
+- Tests: `docker compose --profile test run --rm tests` (needs `.env`, see `.env.example`)
+- Run: `docker compose up -d --build` (API on :8080, contract at /v1/openapi.yaml)
+- Full definition of done: the `verify` skill.
+
+## Skills and agents
+See .claude/skills/README.md: `task`, `verify`, `tarun-code-review`, `ai-use-log`; agents `implementer` and `reviewer`.

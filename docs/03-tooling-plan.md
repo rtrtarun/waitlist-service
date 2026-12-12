@@ -26,4 +26,7 @@ Not needed: feature-dev, pr-review-toolkit (heavier than this task needs).
 A different third-party "Java Backend Skills" plugin exists in the directory but is unreviewed by us and unnecessary.
 
 ## Prerequisite
-JDK 21 and Maven are not installed on this machine.
+JDK 21 and Maven are not installed on this machine; builds and tests run in Docker.
+
+## Update (current state)
+The project skills listed above were later replaced by the owner's own workflow: `task`, `verify`, `tarun-code-review`, `ai-use-log`, plus `implementer` and `reviewer` agents. See `.claude/skills/README.md`.

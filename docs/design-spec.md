@@ -8,10 +8,10 @@ Companion docs: `04-architecture-contract.md` (fixed contract), `ai-use-log.md`,
 | Dimension | Implemented now | Out of scope (production evolution, see section 9) |
 |---|---|---|
 | Domain | One offering (`CourseOfferingService`), read-only `LearnerDirectory` | Multi-offering registry, terms, catalog, prerequisite graphs |
-| Persistence | In-memory (`LinkedHashSet`, `ConcurrentHashMap`) | Relational DB, audit log |
-| Concurrency | Single JVM, one `ReentrantLock` per offering | Row locks / partitioned ownership |
+| Persistence | In-memory reference implementation, plus PostgreSQL behind the same interface (see architecture.md) | Audit log, versioned migrations (H2-04) |
+| Concurrency | In-memory: one `ReentrantLock` per offering. PostgreSQL: one transaction holding `FOR UPDATE` on the offering row | Partitioned ownership for hot offerings |
 | Eligibility | Fixed policy: reject on join, skip-and-retain on promotion | Configurable rules, external transcript service |
-| Interface | Java API + thin demo CLI | REST/gRPC, async notifications |
+| Interface | Java API, demo CLI, HTTP API with OpenAPI contract. Authentication and RBAC designed in security-design.md (tasks S1) | gRPC, async notifications |
 
 ## 2. Key assumptions and policy (stated as the task requires)
 
@@ -129,7 +129,7 @@ State is proportional to current learners only: two linked hash sets of ids plus
 4. **Immutable capacity:** raising capacity (which must promote several learners atomically) is not supported.
 5. **Linear promotion scan** if many head-of-queue learners are ineligible.
 6. **Directory vs service race:** a learner's eligibility can change between the directory read and the seat assignment; accepted because both happen within the same lock acquisition and eligibility is a point-in-time check.
-7. **Verification status:** see the AI log; tests must be executed with `mvn test` on JDK 21 before submission.
+7. **Verification status:** 46 tests pass in Docker (`docker compose --profile test run --rm tests`), including the shared suite against PostgreSQL; see ai-use-log Entry 2.
 
 ## 9. Evolution to a multi-node system (informational, not implemented)
 

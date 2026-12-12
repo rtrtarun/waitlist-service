@@ -32,7 +32,7 @@ Status: implemented and verified (46 automated tests passing in Docker, includin
 ## 1. Purpose and Scope
 This document is the single architectural reference for the course waitlist service: what it does, how it is built, how its parts fit together, and what is deliberately left out. It covers one course offering's enrollment, drop and FIFO waitlist promotion, exposed as an HTTP API backed by PostgreSQL (or an in-memory store), and packaged as a Docker image.
 
-Out of scope: course catalog, multiple offerings or terms, payments, identity/authentication, frontend, notifications, configurable policy engines.
+Out of scope: course catalog, multiple offerings or terms, payments, token issuing/login, frontend, notifications, configurable policy engines. Authentication and authorization (bearer JWT, RBAC + ownership) are designed in [security-design.md](security-design.md) and scheduled as tasks S1-01 to S1-09.
 
 ## 2. Source Documents and References
 | Document | Role |
@@ -44,6 +44,8 @@ Out of scope: course catalog, multiple offerings or terms, payments, identity/au
 | `src/main/resources/openapi/openapi.yaml` | Published HTTP contract (served at `GET /v1/openapi.yaml`) |
 | `src/main/resources/db/schema.sql` | Published database schema |
 | [ai-use-log.md](ai-use-log.md) | AI prompt/use record and verification evidence |
+| [security-design.md](security-design.md) | Authentication and authorization design (RBAC + ownership), error contract, test plan |
+| [implementation/README.md](implementation/README.md) | Task backlog (S1, H2), rules, brief template, progress |
 | [production-architecture.md](production-architecture.md) | Target production-grade architecture (Spring Boot checklist mapped to current state, gaps, migration path) |
 | [../README.md](../README.md) | Run instructions and limitations |
 
@@ -241,7 +243,7 @@ Ordering columns: `queue_seq` (assigned on join, never changes: waitlist order) 
 ## 13. Forward Roadmap
 | Priority | Item | Why |
 |---|---|---|
-| High | Authentication/authorization; remove or protect `PUT /v1/learners/{id}` | The API is currently open |
+| High | Authentication/authorization (designed: security-design.md, tasks S1) | The API is currently open |
 | High | Re-promotion trigger when a skipped learner regains eligibility while a seat is open | Closes the documented passive re-qualification gap |
 | Medium | Multiple offerings (`/v1/offerings/{id}/...`) | Schema already keys by `offering_id` |
 | Medium | Outbox table + notifications on promotion | At-least-once delivery without dual writes |
@@ -400,12 +402,13 @@ curl localhost:8080/v1/offering
 | HTTP API and contract (F8) | Done | 5 HTTP tests incl. contract-vs-code check; manual curl smoke |
 | PostgreSQL (F9) | Done | 20 tests against postgres:16; restart persistence verified manually |
 | Docker (F10) | Done | Image built; compose stack ran; containerized tests green |
-| Authentication | Not started | Open risk |
+| Authentication / RBAC | Designed, not implemented | security-design.md; tasks S1-01 to S1-09 |
 | Code review / simplify passes | Not done | Planned |
 | Migration tooling, metrics, notifications | Not started | Roadmap |
 
 ## 23. Change Record
 | Date | Change |
 |---|---|
+| 2026-12-12 | Added security design (RBAC + ownership) and the implementation handbook; docs only |
 | 2026-12-12 | Linked the production-grade target architecture (docs only; no code change) |
 | 2026-12-12 | Initial architecture document covering the in-memory core, HTTP/OpenAPI layer, PostgreSQL layer, and Docker packaging |
