@@ -56,7 +56,7 @@ Related: [architecture.md](architecture.md) (current system), [production-archit
 ### 4.2 Signature and algorithm
 | Mode | Accepted algorithms | Keys |
 |---|---|---|
-| JWKS | RS256, ES256 only | Fetched from `AUTH_JWKS_URL`, cached, refreshed on unknown `kid` (library behaviour); retry once on fetch failure |
+| JWKS | RS256, ES256 only | Fetched from `AUTH_JWKS_URL`, cached, refreshed on unknown `kid` with a rate limit (at most one refresh per 30 s, so tokens with random `kid` values cannot flood the provider); retry once on fetch failure |
 | HMAC | HS256 only | `AUTH_HMAC_SECRET`, UTF-8 bytes, at least 32 bytes (256 bits) |
 
 Unsigned (`alg: none`) and any algorithm outside the mode's list are rejected. HS256 tokens are rejected in JWKS mode and vice versa.
@@ -70,13 +70,14 @@ Unsigned (`alg: none`) and any algorithm outside the mode's list are rejected. H
 | `nbf` | If present, honoured (60 s skew) |
 | `iat` | Required |
 | `sub` | Required; non-blank, no leading/trailing whitespace. This is the caller's identity and, for learners, their `learnerId` |
-| roles | Claim named by `AUTH_ROLES_CLAIM` (default `roles`): a top-level JSON array of strings. Absent = no roles. Present but not an array of strings = 401 |
+| roles | Located by `AUTH_ROLES_CLAIM` (default `roles`). A plain name selects a top-level claim (`roles`, `cognito:groups`, or a namespaced URL claim such as `https://example.com/roles`). A value starting with `/` is a JSON Pointer (RFC 6901) into the claims, for nested formats such as `/realm_access/roles`. The value must be an array of strings. Absent = no roles. Present but not an array of strings = 401 |
 
 ### 4.4 Roles from the token
 - Names are matched case-insensitively to `LEARNER`, `REGISTRAR`, `ADMIN` after trimming.
 - Unknown names are ignored (not an error), so the identity provider can carry other roles.
 - An authenticated principal with no recognised role is valid but is denied every protected operation (403).
-- Nested role claims (for example Keycloak's `realm_access.roles`) are **not** supported in this milestone; see owner action O1.
+- Nested role claims are supported through the JSON Pointer form of `AUTH_ROLES_CLAIM` (4.3), so the choice of identity provider (owner action O1) needs configuration only, not code.
+- A token with several roles gets the union of their permissions (5.2); a `REGISTRAR` who is also a `LEARNER` keeps registrar rights.
 
 ### 4.5 Configuration (fail fast at startup)
 | Variable | Required | Notes |
@@ -85,7 +86,7 @@ Unsigned (`alg: none`) and any algorithm outside the mode's list are rejected. H
 | `AUTH_AUDIENCE` | yes | This API's audience |
 | `AUTH_JWKS_URL` | one of these two | Production. `https` expected |
 | `AUTH_HMAC_SECRET` | one of these two | Dev/test only. At least 32 bytes. Never set in production |
-| `AUTH_ROLES_CLAIM` | no | Default `roles` |
+| `AUTH_ROLES_CLAIM` | no | Default `roles`. Plain claim name, or a JSON Pointer starting with `/` (4.3). An invalid pointer fails startup |
 
 Startup fails with a clear message (naming variables, never values) if issuer or audience is missing, if both or neither of JWKS/HMAC is set, if the secret is too short, or if the JWKS URL is malformed.
 
@@ -113,7 +114,7 @@ The caller's identity is the token `sub` and nothing else. No request body, quer
 A principal's permissions are the union over its roles. The grant table lives in one class (`AccessPolicy`) and nowhere else.
 
 ### 5.3 Ownership rule (the attribute check)
-`canActOnEnrollment(principal, learnerId)` is true iff the principal has `ENROLLMENT_ANY`, or has `ENROLLMENT_SELF` and `principal.subject().equals(learnerId)` (exact, case-sensitive, after the path segment is percent-decoded).
+`canActOnEnrollment(principal, learnerId)` is true iff the principal has `ENROLLMENT_ANY`, or has `ENROLLMENT_SELF` and `principal.subject().equals(learnerId)`: exact, case-sensitive comparison of the percent-decoded path segment with `sub`. Neither side is trimmed, case-folded or Unicode-normalised, so whitespace or look-alike variants of a learner's own id are "someone else's id" (403), never a 400.
 
 ### 5.4 Endpoint access matrix
 | Method and path | Public | LEARNER | REGISTRAR | ADMIN |
@@ -129,6 +130,8 @@ Every route not on the public allow-list requires authentication. A new route is
 
 ### 5.5 Where enforcement happens
 ```text
+JDK HTTP server (before any application code)
+  0. syntactically invalid request URI (e.g. malformed escape %zz) -> 400 text/html
 HTTP adapter (WaitlistHttpServer)
   1. match route            -> 404 unknown path (no auth needed to learn a path does not exist)
   2. public allow-list?     -> serve, done
@@ -144,6 +147,18 @@ Consequences of this order (tests must pin them):
 - A learner calling `PUT /v1/offering/enrollments/%20s1%20` gets **403** (not their id), an admin gets **400**.
 - `POST` to a protected path without a token gets **401**, with a token gets **405**.
 - Domain outcomes and their HTTP codes do not change for authorized callers.
+
+Path-segment edge cases (verified against the running server on 2026-12-12; tests must pin each):
+| Request path segment | Without token | Learner `sub=a` | Admin |
+|---|---|---|---|
+| `%zz` (malformed escape) | 400 text/html from the JDK server (step 0) | same | same |
+| empty (`.../enrollments/`) | 401 | 403 | 400 `INVALID_REQUEST` |
+| `%20a` / `a%20` | 401 | 403 | 400 `INVALID_REQUEST` |
+| `a%2Fb` (decodes to `a/b`) | 401 | 403 | domain result for id `a/b` (for example 404 `LEARNER_NOT_FOUND`) |
+| `a+b` (`+` is literal in paths) | 401 | 403 | domain result for id `a+b` |
+| `a` | 401 | allowed | allowed |
+
+**Accepted exception (step 0).** The JDK server rejects unparseable URIs itself, with a plain-HTML 400, before authentication. This cannot be changed without replacing the server. It is not a validation oracle: the outcome depends only on URL syntax and is identical for every caller, so it reveals nothing about learners, registrations or permissions. The response is not problem+json; the OpenAPI file notes this.
 
 ## 6. Components to build
 | Component | Package | Responsibility |
@@ -189,6 +204,7 @@ Domain outcomes (`EnrollResult`, `DropResult`, including their 400/404/409/422 c
 - Authorization denial: INFO, `subject`, method, route template (`/v1/offering/enrollments/{learnerId}`), target learnerId, missing permission.
 - Successful mutation (enroll, drop, learner put): INFO, `subject`, action, target learnerId, resulting status.
 - Startup: INFO the auth mode (JWKS or HMAC) and issuer; never the secret or full URL query strings.
+- Public endpoints leak nothing: `/v1/health` returns only the static `{"status":"UP"}` (no version, dependency or host details). Any future readiness probe returns a fixed problem body on failure, never a dependency's error text.
 
 ## 9. OpenAPI changes
 - `components.securitySchemes.bearerAuth`: `type: http`, `scheme: bearer`, `bearerFormat: JWT`.
@@ -199,13 +215,13 @@ Domain outcomes (`EnrollResult`, `DropResult`, including their 400/404/409/422 c
 - Contract test extended: every `Role` value is in the file; every protected route declares 401 and 403.
 
 ## 10. Test plan (all must exist before S1 is done)
-**AccessPolicy (unit)**: full matrix for each role and combinations; no roles = nothing; ownership true for own id, false for other id, false for differently-cased id.
+**AccessPolicy (unit)**: full matrix for each role and combinations; multi-role union (`LEARNER`+`REGISTRAR` can act on another learner); no roles = nothing; ownership true for own id, false for other id, false for differently-cased id, false for the id with a leading or trailing space.
 
-**JwtTokenVerifier (unit)**: valid HS256; valid RS256 via in-memory JWKS; expired; `nbf` in future; wrong issuer; wrong audience; missing `sub`; blank/whitespace `sub`; `alg: none`; HS256 token in JWKS mode; tampered signature; roles claim absent (no roles); roles claim a string not an array (rejected); unknown role ignored; secret shorter than 32 bytes rejected at construction; `fromConfig` failure cases (missing issuer, both modes, neither mode, bad URL).
+**JwtTokenVerifier (unit)**: valid HS256; valid RS256 via in-memory JWKS; expired; `nbf` in future; wrong issuer; wrong audience; missing `sub`; blank/whitespace `sub`; `alg: none`; HS256 token in JWKS mode; tampered signature; roles claim absent (no roles); roles claim a string not an array (rejected); unknown role ignored; nested roles via JSON Pointer (`/realm_access/roles`); namespaced URL claim name; invalid pointer rejected at construction; secret shorter than 32 bytes rejected at construction; `fromConfig` failure cases (missing issuer, both modes, neither mode, bad URL).
 
 **SecuredWaitlistService (unit)**: each method allowed/denied per role; denial throws before any domain call (verify the domain state is unchanged).
 
-**HTTP (integration, real server)**: no token -> 401 + `WWW-Authenticate`; bad token -> 401 with `error="invalid_token"`; public endpoints work without a token; learner enroll/drop own id -> 201/200; learner other id -> 403; learner snapshot -> 403; learner and registrar learner-put -> 403; admin all allowed; ordering cases from 5.5; every error body is `application/problem+json`; existing functional HTTP tests pass using tokens.
+**HTTP (integration, real server)**: no token -> 401 + `WWW-Authenticate`; bad token -> 401 with `error="invalid_token"`; public endpoints work without a token; learner enroll/drop own id -> 201/200; learner other id -> 403; learner snapshot -> 403; learner and registrar learner-put -> 403; admin all allowed; ordering cases from 5.5; every row of the path-segment edge-case table in 5.5; every error body is `application/problem+json`; existing functional HTTP tests pass using tokens.
 
 **Contract**: section 9.
 
@@ -222,4 +238,12 @@ Domain outcomes (`EnrollResult`, `DropResult`, including their 400/404/409/422 c
 - Token revocation and very short TTL policy: identity provider configuration.
 - Machine-to-machine clients (client credentials grant) map onto REGISTRAR or a new role later.
 - Database-level least privilege (separate migrator and app roles): task H2-08.
-- Learner self-status endpoint (`GET /v1/offering/enrollments/{learnerId}` for own id): owner action O2.
+- Learner self-status endpoint: designed as task S1-10, gated on owner action O2 (section 13).
+
+## 13. Learner self-status (task S1-10, only if owner action O2 is approved)
+Problem: without a read endpoint a waitlisted learner can learn their position only by repeating a mutating `PUT` enroll.
+
+- Route: `GET /v1/offering/enrollments/{learnerId}`. Same ownership rule as enroll/drop (`ENROLLMENT_SELF` for own id, `ENROLLMENT_ANY` for any), so a learner can read only their own status.
+- Response 200: `{"learnerId": "...", "state": "ENROLLED" | "WAITLISTED" | "NOT_PRESENT", "waitlistPosition": <1-based or null>}`. Never other learners' ids. `NOT_PRESENT` is a 200, not a 404, so the response does not distinguish "never registered" from "dropped".
+- Invalid id: 400 `INVALID_REQUEST` for staff, 403 for learners (same ordering as 5.5).
+- Domain change (additive): a read method `RegistrationStatus statusOf(String learnerId)` on `CourseOfferingService`, implemented in both stores under the same lock / row lock as snapshot, with shared tests in the abstract suite. Existing methods are unchanged.
