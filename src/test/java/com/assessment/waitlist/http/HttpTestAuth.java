@@ -12,13 +12,21 @@ import com.nimbusds.jose.crypto.MACSigner;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.Date;
 import java.util.List;
 
 /** Test support: real HS256 tokens and a real verifier, so HTTP tests exercise the production authentication path. */
 final class HttpTestAuth {
-    static final String SECRET = "0123456789abcdef0123456789abcdef-http-test-only"; // test only, not a deployment secret
+    static final String SECRET = randomSecret(); // generated per run, never a fixed public string
+
+    private static String randomSecret() {
+        byte[] bytes = new byte[48];
+        new SecureRandom().nextBytes(bytes);
+        return Base64.getEncoder().encodeToString(bytes);
+    }
     static final String ISS = "https://issuer.test";
     static final String AUD = "waitlist-api";
 

@@ -11,9 +11,11 @@ import com.nimbusds.jwt.SignedJWT;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.text.ParseException;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,7 +28,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 class DevTokenCliTest {
     private static final String ISS = "https://issuer.test";
     private static final String AUD = "waitlist-api";
-    private static final String SECRET = "0123456789abcdef0123456789abcdef-cli-test-only"; // test only
+    private static final String SECRET = randomSecret(); // generated per run, never a fixed public string
+
+    private static String randomSecret() {
+        byte[] bytes = new byte[48];
+        new SecureRandom().nextBytes(bytes);
+        return Base64.getEncoder().encodeToString(bytes);
+    }
 
     private static Map<String, String> env() {
         Map<String, String> env = new HashMap<>();
@@ -135,9 +143,27 @@ class DevTokenCliTest {
     }
 
     @Test
-    void mintIsUsableInProcessWithAnyClock() throws Exception {
+    void mintIsUsableInProcessWithARealTimeClock() throws Exception {
+        // the self-check inside mint uses the wall clock, so the clock must be near real time
         String token = DevTokenCli.mint(env(), "ada", Set.of(Role.LEARNER), Duration.ofMinutes(2), Clock.systemUTC());
         assertEquals("ada", JwtTokenVerifier.fromConfig(env()).verify(token).subject());
+    }
+
+    @Test
+    void mintEnforcesTheLifetimeBoundsItself() throws Exception {
+        Set<Role> roles = Set.of(Role.LEARNER);
+        for (Duration bad : new Duration[] {null, Duration.ZERO, Duration.ofSeconds(59), Duration.ofMinutes(-5),
+                Duration.ofMinutes(1441), Duration.ofDays(365)}) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> DevTokenCli.mint(env(), "ada", roles, bad, Clock.systemUTC()));
+            assertTrue(e.getMessage().contains("ttl"));
+            assertFalse(e.getMessage().contains(SECRET));
+        }
+        // both ends are accepted
+        for (Duration ok : new Duration[] {Duration.ofMinutes(1), Duration.ofMinutes(1440)}) {
+            assertEquals("ada", JwtTokenVerifier.fromConfig(env())
+                    .verify(DevTokenCli.mint(env(), "ada", roles, ok, Clock.systemUTC())).subject());
+        }
     }
 
     // ------------------------------------------------------------------ configuration errors (exit 1)
@@ -203,6 +229,16 @@ class DevTokenCliTest {
         assertTrue(r.err().contains("AUTH_ROLES_CLAIM"));
     }
 
+    @Test
+    void refusesARolesClaimThatStartsAtARegisteredClaim() {
+        Map<String, String> env = env();
+        env.put("AUTH_ROLES_CLAIM", "sub");
+        Run r = run(env, "ada", "LEARNER");
+        assertEquals(1, r.code());
+        assertEquals("", r.out());
+        assertTrue(r.err().contains("AUTH_ROLES_CLAIM"));
+    }
+
     // ------------------------------------------------------------------ usage errors (exit 2)
 
     @Test
@@ -234,7 +270,7 @@ class DevTokenCliTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", " ", " ada", "ada ", "\tada"})
+    @ValueSource(strings = {"", " ", " ada", "ada ", "\tada", "\u00a0ada", "ada\u00a0", "\u00a0", "\u2003ada"})
     void blankOrPaddedSubjectIsAUsageError(String subject) {
         Run r = run(env(), subject, "LEARNER");
         assertEquals(2, r.code());

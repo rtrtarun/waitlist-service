@@ -220,6 +220,7 @@ class ContractCoverageTest {
         m.put("PUT " + ENROLL + " 500", f -> f.expect(500, "PUT", "/v1/offering/enrollments/s1"));
         m.put("DELETE " + ENROLL + " 500", f -> f.expect(500, "DELETE", "/v1/offering/enrollments/s1"));
         m.put("PUT /v1/learners/{learnerId} 500", f -> f.expect(500, "PUT", "/v1/learners/a"));
+        m.put("GET /v1/offering 500", f -> f.expect(500, "GET", "/v1/offering"));
         return m;
     }
 

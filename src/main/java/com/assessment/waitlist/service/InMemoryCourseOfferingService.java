@@ -85,20 +85,24 @@ public class InMemoryCourseOfferingService implements CourseOfferingService {
             return new DropResult(DropStatus.INVALID_REQUEST, learnerId, Optional.empty(), List.of(),
                     "learnerId must be non-blank with no leading/trailing whitespace.");
         }
+        List<String> lookupFailures = new ArrayList<>(); // exception class names, logged after the lock is released
+        DropResult result;
         lock.lock();
         try {
             if (enrolled.remove(learnerId)) {
-                return promoteAfterDrop(learnerId);
-            }
-            if (waitlist.remove(learnerId)) {
-                return new DropResult(DropStatus.REMOVED_FROM_WAITLIST, learnerId, Optional.empty(), List.of(),
+                result = promoteAfterDrop(learnerId, lookupFailures);
+            } else if (waitlist.remove(learnerId)) {
+                result = new DropResult(DropStatus.REMOVED_FROM_WAITLIST, learnerId, Optional.empty(), List.of(),
                         "Removed from waitlist; no seat opened.");
+            } else {
+                result = new DropResult(DropStatus.NOT_ENROLLED, learnerId, Optional.empty(), List.of(),
+                        "Learner is neither enrolled nor waitlisted.");
             }
-            return new DropResult(DropStatus.NOT_ENROLLED, learnerId, Optional.empty(), List.of(),
-                    "Learner is neither enrolled nor waitlisted.");
         } finally {
             lock.unlock();
         }
+        logPromotion(result, lookupFailures);
+        return result;
     }
 
     @Override
@@ -114,13 +118,13 @@ public class InMemoryCourseOfferingService implements CourseOfferingService {
     }
 
     /** Caller must hold the lock. Promotes the earliest eligible waitlisted learner, skipping and retaining others. */
-    private DropResult promoteAfterDrop(String droppedId) {
+    private DropResult promoteAfterDrop(String droppedId, List<String> lookupFailures) {
         List<String> skipped = new ArrayList<>();
         Optional<String> promoted = Optional.empty();
         Iterator<String> it = waitlist.iterator();
         while (it.hasNext()) {
             String candidateId = it.next();
-            if (isEligibleCandidate(candidateId)) {
+            if (isEligibleCandidate(candidateId, lookupFailures)) {
                 it.remove();
                 enrolled.add(candidateId);
                 promoted = Optional.of(candidateId);
@@ -128,9 +132,6 @@ public class InMemoryCourseOfferingService implements CourseOfferingService {
             }
             skipped.add(candidateId);
         }
-        promoted.ifPresent(id -> LOG.log(System.Logger.Level.DEBUG,
-                "Offering {0}: {1} dropped, {2} promoted, {3} skipped",
-                config.offeringId(), droppedId, id, skipped.size()));
         String reason = promoted.isPresent()
                 ? "Dropped; promoted " + promoted.get() + "."
                 : "Dropped; no eligible waitlisted learner to promote.";
@@ -138,17 +139,34 @@ public class InMemoryCourseOfferingService implements CourseOfferingService {
     }
 
     /**
-     * Caller must hold the lock. A directory failure for one candidate must not lose the freed seat or
-     * abort promotion, so it is treated as "not eligible right now" (skip-and-retain) and logged.
+     * Logs after the lock is released, so no logging happens while it is held. Learner ids are caller-controlled
+     * and this package must not depend on {@code security} (test-strategy 6.6), so no id is logged here: counts
+     * and exception class names only (rules 5 and 6 of the implementation handbook).
      */
-    private boolean isEligibleCandidate(String candidateId) {
+    private void logPromotion(DropResult result, List<String> lookupFailures) {
+        for (String failure : lookupFailures) {
+            LOG.log(System.Logger.Level.WARNING,
+                    "Offering {0}: directory lookup failed for a waitlisted learner ({1}); skipping",
+                    config.offeringId(), failure);
+        }
+        if (result.status() == DropStatus.DROPPED && result.promotedLearnerId().isPresent()) {
+            LOG.log(System.Logger.Level.DEBUG, "Offering {0}: a learner dropped, another promoted, {1} skipped",
+                    config.offeringId(), result.skippedLearnerIds().size());
+        }
+    }
+
+    /**
+     * Caller must hold the lock. A directory failure for one candidate must not lose the freed seat or
+     * abort promotion, so it is treated as "not eligible right now" (skip-and-retain); the exception class
+     * name is recorded in {@code lookupFailures} for logging after the lock is released.
+     */
+    private boolean isEligibleCandidate(String candidateId, List<String> lookupFailures) {
         try {
             return learnerDirectory.findLearner(candidateId)
                     .map(learner -> learner.completedCourses().containsAll(config.prerequisites()))
                     .orElse(false);
         } catch (RuntimeException e) {
-            LOG.log(System.Logger.Level.WARNING,
-                    "Offering " + config.offeringId() + ": directory lookup failed for waitlisted learner; skipping", e);
+            lookupFailures.add(e.getClass().getName());
             return false;
         }
     }

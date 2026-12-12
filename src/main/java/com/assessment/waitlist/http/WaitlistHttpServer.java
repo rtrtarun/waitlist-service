@@ -205,27 +205,44 @@ public final class WaitlistHttpServer {
     }
 
     private void putLearner(HttpExchange ex, Principal principal, String learnerId) throws IOException {
+        Set<String> courses;
         try {
-            Set<String> courses = new HashSet<>();
-            String query = ex.getRequestURI().getRawQuery();
-            if (query != null) {
-                for (String pair : query.split("&")) {
-                    int eq = pair.indexOf('=');
-                    String key = decode(eq < 0 ? pair : pair.substring(0, eq));
-                    if (key.equals("completedCourses") && eq >= 0) {
-                        for (String course : decode(pair.substring(eq + 1)).split(",")) {
-                            if (!course.isEmpty()) {
-                                courses.add(course);
-                            }
+            courses = completedCourses(ex.getRequestURI().getRawQuery());
+        } catch (IllegalArgumentException e) {
+            // fixed text: the decoder's own message would echo the offending input
+            problem(ex, 400, "Bad Request", "BAD_REQUEST", "Malformed query string.");
+            return;
+        }
+        try {
+            var learner = secured.putLearner(principal, learnerId, courses);
+            send(ex, 200, Json.learner(learner));
+        } catch (IllegalArgumentException e) {
+            // reached only after the permission check passed (a denial is an AccessDeniedException)
+            problem(ex, 400, "Bad Request", "BAD_REQUEST", e.getMessage());
+        }
+    }
+
+    /**
+     * The decoded {@code completedCourses} values of a raw query string (comma-separated, empty items dropped).
+     *
+     * @throws IllegalArgumentException if a percent escape cannot be decoded (the message may echo input: do not send it)
+     */
+    static Set<String> completedCourses(String rawQuery) {
+        Set<String> courses = new HashSet<>();
+        if (rawQuery != null) {
+            for (String pair : rawQuery.split("&")) {
+                int eq = pair.indexOf('=');
+                String key = decode(eq < 0 ? pair : pair.substring(0, eq));
+                if (key.equals("completedCourses") && eq >= 0) {
+                    for (String course : decode(pair.substring(eq + 1)).split(",")) {
+                        if (!course.isEmpty()) {
+                            courses.add(course);
                         }
                     }
                 }
             }
-            var learner = secured.putLearner(principal, learnerId, courses);
-            send(ex, 200, Json.learner(learner));
-        } catch (IllegalArgumentException e) {
-            problem(ex, 400, "Bad Request", "BAD_REQUEST", e.getMessage());
         }
+        return courses;
     }
 
     private void methodNotAllowed(HttpExchange ex, String allowed) throws IOException {
