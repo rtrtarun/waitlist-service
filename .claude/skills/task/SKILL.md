@@ -13,4 +13,4 @@ Task: $ARGUMENTS
 5. When it reports back, run the `verify` skill yourself. Do not trust a reported pass without seeing the output.
 6. For a Careful task, have the `reviewer` agent check the change. Fix or record every finding.
 7. Update section 7 (progress) and record any departure in section 8. Make sure the implementer added an `ai-use-log` entry.
-8. Push the milestone branch to `origin` (its draft PR updates); never merge. Commit messages carry no attribution trailer. Report: the commits, the verify output, review findings, and what was not verified.
+8. Rebase the task branch onto the top of the PR stack, push it, and open its PR with `--base <branch below>` (stacked PRs, implementation README section 5); never merge. Commit messages carry no attribution trailer. Report: the commits, the verify output, review findings, and what was not verified.

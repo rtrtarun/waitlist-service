@@ -48,6 +48,15 @@ public final class AccessPolicy {
                 && principal.subject().equals(learnerId);
     }
 
+    /**
+     * The permission that would allow the principal to act on learnerId, for logging a denial: ENROLLMENT_SELF when
+     * learnerId is the principal's own id (same exact comparison as {@link #canActOnEnrollment}), otherwise
+     * ENROLLMENT_ANY (also for a null learnerId). Meaningful only when canActOnEnrollment is false; it never decides.
+     */
+    public static Permission missingEnrollmentPermission(Principal principal, String learnerId) {
+        return principal.subject().equals(learnerId) ? Permission.ENROLLMENT_SELF : Permission.ENROLLMENT_ANY;
+    }
+
     public static boolean canManageLearners(Principal principal) {
         return permissionsOf(principal).contains(Permission.LEARNER_MANAGE);
     }
