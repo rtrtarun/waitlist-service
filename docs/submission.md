@@ -1,6 +1,6 @@
 # Submission Readiness: Course Waitlist Assessment
 
-Checks this repository against the assessment PDF (`docs/AI_Assessment_Original.pdf`, transcribed in `docs/01-problem-statement.md`). The owner has decided to submit a production-grade build of the scoped feature; section 4 explains how that sits against the brief's scope boundaries.
+Checks this repository against the assessment PDF (transcribed in `docs/01-problem-statement.md`; the PDF itself is kept out of the public repository). The owner has decided to submit a production-grade build of the scoped feature; section 4 explains how that sits against the brief's scope boundaries.
 
 Status key: **Done** (verified), **Planned** (designed, task ID given), **Gap** (needs action before submission).
 

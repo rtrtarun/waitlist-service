@@ -1,6 +1,6 @@
 # Focused AI-Assisted Engineering Assessment: Course Waitlist
 
-(Transcribed from `AI_Assessment_Original.pdf`)
+(Transcribed from the assessment PDF. The PDF itself is kept out of this public repository.)
 
 ## Objective
 Complete one bounded course-registration feature with AI used as an engineering assistant. Demonstrate clear task decomposition, thoughtful review of AI output, and independent verification. This exercise is about a reliable service slice, not a complete registration platform.
