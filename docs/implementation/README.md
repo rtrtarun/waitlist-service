@@ -9,6 +9,7 @@ How the remaining work is built: one task at a time, by an implementer agent wor
 | [../architecture.md](../architecture.md) | Current system: components, flows, contracts, cross-cutting concerns |
 | [../design-spec.md](../design-spec.md) | Domain policy, invariants, concurrency (must not change) |
 | [../production-architecture.md](../production-architecture.md) | Production checklist and gaps (source of milestone H2) |
+| [../submission.md](../submission.md) | Assessment compliance matrix, scope departures, submission cut line (milestone SUB) |
 | `src/main/resources/openapi/openapi.yaml` | HTTP contract |
 
 Levels: **Routine** = an implementer (Sonnet) can do it from the brief. **Careful** = concurrency, security or transactions; implementer plus the `reviewer` agent, and the brief asks for the concurrency explanation. **Owner** = needs a decision from the repo owner first.
@@ -57,6 +58,16 @@ Levels: **Routine** = an implementer (Sonnet) can do it from the brief. **Carefu
 | H2-07 | **Idempotency keys.** Optional `Idempotency-Key` on enroll/drop, scoped to (`sub`, method, path, key) with a SHA-256 hash of the request; same scope and hash within 24 h replays the stored status and body; same scope with a different hash gets 422. Stored in the same transaction as the operation. Closes the stale-retry case in O5 | persistence (new table), HTTP, `openapi.yaml`, tests | Replay returns the identical status/body; a different request with the same key gets 422 | Owner (O5), then Careful, M | O5, S1-09 |
 | H2-08 | **Database least privilege.** Separate migrator role (DDL) from the app role (DML only on the three tables); Compose creates both | compose init script, `Database.java` config, README | App runs with the DML-only role; a DDL attempt by the app role fails | Careful, S | H2-04 |
 
+### Milestone SUB: Assessment submission (submission.md)
+Runs after the cut line in submission.md section 5 (S1-01 to S1-09, H2-01, H2-02, H2-06) is done.
+
+| ID | Task | Files | Done when | Level, size | After |
+|---|---|---|---|---|---|
+| SUB-01 | **Final verification and evidence refresh.** Run `verify`; update every test count and "verified" claim in README, design-spec, architecture, submission.md from the real output; refresh the README limitations | docs, `README.md` | Every number in the docs matches the latest verify output; submission.md statuses updated | Routine, S | cut line done |
+| SUB-02 | **AI log prompts.** For each AI log entry add a "Prompt (verbatim, sanitized)" line with the owner's actual prompt text from the session, keeping the summary; remove personal names, local paths and secrets | `docs/ai-use-log.md` | Every entry has the verbatim prompt; no personal data | Owner (needs the session prompts), then Routine, S | SUB-01 |
+| SUB-03 | **Sensitive-data sweep.** Search the tree and git history for secrets, `.env` values, personal names, emails and local user paths (`grep -rniE` over tracked files; `git log -p` for secrets); `.env` must be untracked | report; fixes as found | Sweep report attached to the AI log; nothing sensitive tracked | Careful, S | SUB-02 |
+| SUB-04 | **Tag and package.** README first section states the scope departures and reviewer reading order (submission.md section 4); tag `submission-v1`; create the archive with `git archive --format=zip -o course-waitlist-submission.zip submission-v1` (tracked files only, so no `.env` or `target/`) | `README.md`, tag, zip outside the repo | Zip unpacks, `docker compose --profile test run --rm tests` passes from the unpacked copy | Routine, S | SUB-03 |
+
 ## 5. How to hand a task to an implementer
 Give the implementer one task ID at a time (or two from the same milestone touching the same files).
 
@@ -95,7 +106,8 @@ For a Careful task, add: "Explain how the code behaves when two requests (or two
 |---|---|---|
 | Core (domain, HTTP, PostgreSQL, Docker) | Done | 46 tests green in Docker (see ai-use-log Entry 2) |
 | S1 Authentication and authorization | Designed | Tasks S1-01 to S1-09 not started; S1-10 waits for O2 |
-| H2 Production hardening | Designed (task level) | Starts after S1-09 |
+| H2 Production hardening | Designed (task level) | H2-01, H2-02, H2-06 are in the submission cut line; the rest after submission |
+| SUB Assessment submission | Designed | After the cut line; SUB-02 needs the owner's session prompts |
 
 ## 8. Departures
 Record here any place where the implementation intentionally differs from a design document, with the reason and the task ID. Empty so far.

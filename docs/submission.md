@@ -1,0 +1,77 @@
+# Submission Readiness: Course Waitlist Assessment
+
+Checks this repository against the assessment PDF (`docs/AI_Assessment_Original.pdf`, transcribed in `docs/01-problem-statement.md`). The owner has decided to submit a production-grade build of the scoped feature; section 4 explains how that sits against the brief's scope boundaries.
+
+Status key: **Done** (verified), **Planned** (designed, task ID given), **Gap** (needs action before submission).
+
+## 1. Acceptance criteria
+| # | Criterion (PDF) | Status | Evidence |
+|---|---|---|---|
+| 1 | Enrollment succeeds with capacity and prerequisites met | Done | `eligibleLearnerEnrollsWhenSeatsAvailable` (in-memory and PostgreSQL) |
+| 2 | Full: eligible learner waitlisted once; duplicates create no records | Done | `learnersBeyondCapacityAreWaitlistedWithPositions`, `duplicateEnrollmentsCreateNoDuplicateRecords`; DB primary key `(offering_id, learner_id)` |
+| 3 | Drop opens a seat and promotes the earliest eligible learner | Done | `dropPromotesEarliestWaitlistedLearner`, `dropWithEmptyWaitlistOpensSeat` |
+| 4 | Ineligible learner not enrolled or promoted; skip/retain policy consistent | Done | Policy stated in design-spec section 2 (reject on enroll; skip-and-retain at promotion); `ineligibleLearnerAtFrontIsSkippedButRetainedThenPromotedLater`, `whenEveryWaitlistedLearnerIsIneligibleNobodyIsPromoted`, `removedLearnerOnWaitlistIsSkipped` |
+| 5 | Invalid requests and duplicate drops: clear results, no corruption | Done | `invalidIdsReturnInvalidRequestAndLeaveStateUnchanged`, `unknownAndRepeatedDropsReturnNotEnrolled`; snapshot equality before/after |
+| 6 | Tests for capacity, full, duplicates, FIFO, prerequisite failure, invalid/repeated drops; concurrency test | Done | Shared suite of 20 tests run against both stores, plus start-latch concurrency tests (20 threads for 5 seats; mixed enroll/drop); 46 tests green in Docker |
+| 7 | AI used; prompts, responses, accept/edit/reject, verification recorded | Done, with a gap | `docs/ai-use-log.md` Entries 1 to 5. **Gap SUB-02:** prompts are recorded as summaries; the PDF asks for "the prompts used" |
+
+## 2. Deliverables
+| Deliverable (PDF) | Status | Where |
+|---|---|---|
+| Runnable code and focused automated tests | Done | `src/`, `docker compose --profile test run --rm tests` |
+| Design specification (boundary, data/API, invariants, promotion rule, concurrency/persistence, assumptions/trade-offs), proportionate | Done | `docs/design-spec.md` (core, proportionate). Wider layers: `docs/architecture.md`, `docs/security-design.md` |
+| AI prompt and use record with verification evidence | Done, gap SUB-02 | `docs/ai-use-log.md` |
+| Setup and run instructions with test commands | Done; update after S1 | `README.md` (S1-07 adds the token steps) |
+| Limitations and follow-up risks | Done | `README.md` and design-spec section 8; refreshed in SUB-01 |
+
+## 3. Candidate expectations
+| Expectation (PDF) | Status | Note |
+|---|---|---|
+| Understand the starter first; fallback if none | Done | No starter was supplied; recorded in `docs/02-understanding-guide.md` |
+| State prerequisite and waitlist assumptions, including ineligible learner at the front | Done | design-spec section 2, items 1 to 6 |
+| Use AI, review and verify independently; be candid | Done | AI log records rejected suggestions, self-corrections (for example the test database that polluted the app database) and the TDD red step that was never shown |
+| No credentials, secrets or unnecessary sensitive data in prompts or records | Gap SUB-03 | Check the final tree and AI log for personal names, local paths and secrets before packaging |
+| Prioritise correct capacity and queue behaviour, focused tests, evidence of review | Done | Domain core and its shared suite are frozen; every later layer wraps it (implementation rule 1) |
+| Submit implementation and all deliverables together | Planned | SUB-04 |
+| AI-Assisted scorecard `Course-Registration-Rubric-Score.md` | Gap (external) | Referenced by the PDF but never supplied. Ask the assessor for it; self-score against it if received |
+
+## 4. Scope boundaries: where this build goes beyond the brief
+The brief says: implement only one offering's slice; no frontend, catalog, payments, identity integrations, multi-term registration, deployment, or new database unless a starter requires it; no configurable policy engine.
+
+| Boundary | This build | Status |
+|---|---|---|
+| One offering's enroll/drop/promotion only | Kept | Within scope |
+| No frontend, catalog, payments, multi-term | Kept | Within scope |
+| No configurable policy engine | Kept; policy is fixed in code | Within scope |
+| No new database | PostgreSQL store added behind the same interface | **Beyond scope (owner decision)** |
+| No deployment | Dockerfile and Compose stack | **Beyond scope (owner decision)** |
+| No identity integrations | Bearer JWT authentication with RBAC designed (S1) | **Beyond scope (owner decision), planned** |
+
+How the submission keeps the brief's intent visible to a reviewer:
+1. **The core stands alone.** The domain service, the in-memory store and the shared test suite meet every acceptance criterion with no database, HTTP or identity provider. `docs/design-spec.md` specifies only that core.
+2. **Layers are optional at runtime.** Without `DATABASE_URL` the API uses the in-memory store; the CLI demo needs nothing.
+3. **Departures are declared, not hidden.** The README's first section and this table state each one and why (production-grade requirement from the owner).
+4. **Reading order for reviewers** (README): design-spec -> domain code and shared tests -> AI log -> then architecture, security design and production architecture.
+
+Risk, stated plainly: an assessor grading strictly against the scope boundaries may count the extra layers against the submission. The mitigation is points 1 to 4; the decision to accept the risk is the owner's.
+
+## 5. Recommended cut line for the submission
+| Include before submitting | Why |
+|---|---|
+| S1-01 to S1-09 (authentication and authorization) | The API is otherwise open; a production-grade claim without auth does not hold |
+| H2-01 (paginated waitlist) | Unbounded list responses are the other high-severity gap |
+| H2-02 (readiness probe) | Cheap; completes the operational story |
+| H2-06 (Testcontainers) | Lets an assessor run all tests with `mvn test` and Docker, no Compose profile |
+
+| Leave for after submission | Why |
+|---|---|
+| H2-03 metrics, H2-05 JSON logs | Useful, but not needed to judge correctness |
+| H2-04 Flyway, H2-08 DB roles | Schema is small and stable; current migration is idempotent and locked |
+| H2-07 idempotency keys, S1-10 self-status | Wait for owner actions O5 and O2 |
+
+## 6. Submission tasks
+Defined in `docs/implementation/README.md` section 4, milestone SUB:
+- **SUB-01** Final verification and evidence refresh.
+- **SUB-02** AI log: add the verbatim (sanitized) prompts.
+- **SUB-03** Sensitive-data sweep.
+- **SUB-04** Tag and package.

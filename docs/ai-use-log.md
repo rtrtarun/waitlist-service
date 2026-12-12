@@ -38,3 +38,10 @@ Not yet performed; to run after tests are green: `/code-review high`, `/simplify
 - **Decision:** Accepted all five fixes with chosen semantics: decision logging stays in `SecuredWaitlistService` with protocol-neutral fields (HTTP fields go to the H2-05 access log); `roles: null` = no roles, mixed arrays = 401; allow-list on (method, path) so `POST /v1/health` without a token becomes 401. Did not decide tightening the learner id rule (domain behaviour change): recorded as owner action O6.
 - **Files:** docs/security-design.md, docs/implementation/README.md, docs/design-spec.md, docs/ai-use-log.md.
 - **Verification:** curl against the running API container for `%FF`, `a%0A`, `%0Aa`, `a%0Ab` and `POST /v1/health`; `ls` of the `api` package. Documentation only; no code changed.
+
+## Entry 6: Submission decision and PDF compliance check
+- **Prompt (summary):** Asked whether the repo is still the assessment submission. The owner answered that the application will be submitted, checked against the PDF, as a production-grade solution.
+- **AI response summary:** Wrote docs/submission.md: acceptance criteria, deliverables and candidate expectations from the PDF mapped to evidence; the scope boundaries this build goes beyond (PostgreSQL, Docker, planned identity integration) declared with mitigation; a recommended cut line (S1 plus H2-01, H2-02, H2-06); submission tasks SUB-01 to SUB-04.
+- **Decision:** Edited. Did not hide the scope departures; stated the grading risk plainly and left accepting it to the owner. Flagged two gaps against the PDF: prompts recorded only as summaries (SUB-02), and the referenced rubric file that was never supplied.
+- **Files:** docs/submission.md, docs/implementation/README.md, CLAUDE.md, docs/ai-use-log.md.
+- **Verification:** Each acceptance criterion was matched to an existing test name in the repository. Documentation only; no code changed.
