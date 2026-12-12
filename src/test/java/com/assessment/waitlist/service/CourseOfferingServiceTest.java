@@ -23,6 +23,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -248,6 +249,32 @@ class CourseOfferingServiceTest {
         DropResult r = service.drop("s1");
         assertEquals(Optional.of("l2"), r.promotedLearnerId());
         assertEquals(List.of("l1"), r.skippedLearnerIds());
+    }
+
+    @Test
+    void directoryFailureForOneCandidateDuringPromotionDoesNotLoseSeatOrOrder() {
+        eligible("s1", "s2", "bad", "ok");
+        AtomicBoolean directoryDown = new AtomicBoolean(false);
+        InMemoryCourseOfferingService svc = new InMemoryCourseOfferingService(
+                new OfferingConfig("CS201", 2, Set.of(PREREQ)), id -> {
+                    if (directoryDown.get() && id.equals("bad")) {
+                        throw new IllegalStateException("directory down");
+                    }
+                    return directory.findLearner(id);
+                });
+        for (String id : List.of("s1", "s2", "bad", "ok")) {
+            svc.enroll(id);
+        }
+        directoryDown.set(true);
+
+        DropResult r = svc.drop("s1");
+        assertEquals(DropStatus.DROPPED, r.status());
+        assertEquals(Optional.of("ok"), r.promotedLearnerId());
+        assertEquals(List.of("bad"), r.skippedLearnerIds());
+        OfferingSnapshot s = svc.getSnapshot();
+        assertEquals(List.of("s2", "ok"), s.enrolledIds());
+        assertEquals(List.of("bad"), s.waitlistIds());
+        assertInvariants(s);
     }
 
     // ---- Waitlist drop & re-enroll ----

@@ -28,6 +28,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * waitlisted learner is skipped but retains their position.
  */
 public class InMemoryCourseOfferingService implements CourseOfferingService {
+    private static final System.Logger LOG = System.getLogger(InMemoryCourseOfferingService.class.getName());
+
     private final OfferingConfig config;
     private final LearnerDirectory learnerDirectory;
     private final ReentrantLock lock = new ReentrantLock();
@@ -118,8 +120,7 @@ public class InMemoryCourseOfferingService implements CourseOfferingService {
         Iterator<String> it = waitlist.iterator();
         while (it.hasNext()) {
             String candidateId = it.next();
-            Optional<Learner> candidate = learnerDirectory.findLearner(candidateId);
-            if (candidate.isPresent() && missingPrerequisites(candidate.get()).isEmpty()) {
+            if (isEligibleCandidate(candidateId)) {
                 it.remove();
                 enrolled.add(candidateId);
                 promoted = Optional.of(candidateId);
@@ -127,10 +128,29 @@ public class InMemoryCourseOfferingService implements CourseOfferingService {
             }
             skipped.add(candidateId);
         }
+        promoted.ifPresent(id -> LOG.log(System.Logger.Level.DEBUG,
+                "Offering {0}: {1} dropped, {2} promoted, {3} skipped",
+                config.offeringId(), droppedId, id, skipped.size()));
         String reason = promoted.isPresent()
                 ? "Dropped; promoted " + promoted.get() + "."
                 : "Dropped; no eligible waitlisted learner to promote.";
         return new DropResult(DropStatus.DROPPED, droppedId, promoted, skipped, reason);
+    }
+
+    /**
+     * Caller must hold the lock. A directory failure for one candidate must not lose the freed seat or
+     * abort promotion, so it is treated as "not eligible right now" (skip-and-retain) and logged.
+     */
+    private boolean isEligibleCandidate(String candidateId) {
+        try {
+            return learnerDirectory.findLearner(candidateId)
+                    .map(learner -> learner.completedCourses().containsAll(config.prerequisites()))
+                    .orElse(false);
+        } catch (RuntimeException e) {
+            LOG.log(System.Logger.Level.WARNING,
+                    "Offering " + config.offeringId() + ": directory lookup failed for waitlisted learner; skipping", e);
+            return false;
+        }
     }
 
     private Set<String> missingPrerequisites(Learner learner) {

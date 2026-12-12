@@ -7,7 +7,7 @@ Install JDK 21 and Maven 3.9+, then verify: `java -version`, `mvn -v`.
 
 ## Run
 - Tests: `mvn test`
-- Demo: `mvn -q compile exec:java -Dexec.mainClass=com.assessment.waitlist.cli.WaitlistDemoCli` (needs the exec plugin; or run the compiled class with `java -cp target/classes com.assessment.waitlist.cli.WaitlistDemoCli` after `mvn compile`)
+- Demo: `mvn -q compile` then `java -cp target/classes com.assessment.waitlist.cli.WaitlistDemoCli`
 
 ## Policy (assumptions)
 - Prerequisite: learner must have completed ALL offering prerequisites, evaluated live via `LearnerDirectory` at enroll and at promotion.
@@ -25,4 +25,5 @@ Install JDK 21 and Maven 3.9+, then verify: `java -version`, `mvn -v`.
 - Promotion scans the waitlist linearly (O(n)).
 - No event when a waitlisted learner becomes eligible; they are only considered at the next drop.
 - Learner IDs must be pre-trimmed; no identity integration.
-- Tests have not yet been executed in this environment if JDK is unavailable (see AI log).
+- A directory failure for one waitlisted candidate during promotion is logged (System.Logger, WARNING) and treated as ineligible-for-now; failures during enroll propagate with no state change.
+- Tests have not been executed yet in the authoring environment (no JDK); see AI log.

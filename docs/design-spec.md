@@ -22,7 +22,8 @@ Companion docs: `04-architecture-contract.md` (fixed contract), `ai-use-log.md`,
 5. **Waitlisted learner drops:** `REMOVED_FROM_WAITLIST`; no seat opened so no promotion. Re-enrolling joins the **tail**.
 6. **Learner removed from the directory while waitlisted:** treated as ineligible (skip-and-retain); no exception.
 7. **Identifiers:** non-null, non-blank, and equal to their own `strip()`. Invalid IDs return `INVALID_REQUEST` (no throw), which also prevents `"s1"` vs `" s1 "` silent duplicates.
-8. **Failure signalling:** expected domain outcomes are status codes in result records. `IllegalArgumentException` is thrown only for invalid `OfferingConfig` / `Learner` construction or updating an unregistered learner in the in-memory directory (setup errors).
+8. **Directory failure:** a runtime failure of the directory for one waitlisted candidate during promotion is logged via `System.Logger` and treated as not-eligible-now (skip-and-retain), so a freed seat is never lost and the drop still completes. A failure during `enroll` propagates before any mutation.
+9. **Failure signalling:** expected domain outcomes are status codes in result records. `IllegalArgumentException` is thrown only for invalid `OfferingConfig` / `Learner` construction or updating an unregistered learner in the in-memory directory (setup errors).
 
 ## 3. High-level design
 
@@ -141,7 +142,7 @@ Interfaces stay the same. Persist `offerings`, `enrollments` (unique on offering
 | 1 Enroll with capacity and prerequisites | `eligibleLearnerEnrollsWhenSeatsAvailable` |
 | 2 Full -> waitlist once, no duplicates | `learnersBeyondCapacityAreWaitlistedWithPositions`, `duplicateEnrollmentsCreateNoDuplicateRecords` |
 | 3 Drop promotes earliest eligible | `dropPromotesEarliestWaitlistedLearner`, `dropWithEmptyWaitlistOpensSeat` |
-| 4 Ineligible not enrolled/promoted, policy consistent | `ineligibleLearnerIsRejectedWhenSeatsOpenOrFull`, `ineligibleLearnerAtFront...`, `whenEveryWaitlistedLearnerIsIneligible...`, `removedLearnerOnWaitlistIsSkipped` |
+| 4 Ineligible not enrolled/promoted, policy consistent | `ineligibleLearnerIsRejectedWhenSeatsOpenOrFull`, `ineligibleLearnerAtFront...`, `whenEveryWaitlistedLearnerIsIneligible...`, `removedLearnerOnWaitlistIsSkipped`, `directoryFailureForOneCandidate...` |
 | 5 Invalid requests and repeated drops are clean | `invalidIdsReturnInvalidRequest...`, `unknownAndRepeatedDrops...`, `droppingWaitlistedLearner...` |
 | 6 Concurrency | `concurrentEnrollsRespectCapacity`, `concurrentEnrollAndDrop...` (start-latch contention) |
 | Model validation | `invalidConfigIsRejected`, `invalidLearnerIsRejected`, `directoryDefensivelyCopiesCompletedCourses`, `updatingUnregisteredLearnerThrows`, `snapshotIsImmutable` |
