@@ -1,5 +1,8 @@
 # Course Waitlist Service
 
+[![CI](https://github.com/rtrtarun/waitlist-service/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/rtrtarun/waitlist-service/actions/workflows/ci.yml)
+[![Release](https://github.com/rtrtarun/waitlist-service/actions/workflows/release.yml/badge.svg?branch=master)](https://github.com/rtrtarun/waitlist-service/actions/workflows/release.yml)
+[![CodeQL](https://github.com/rtrtarun/waitlist-service/actions/workflows/codeql.yml/badge.svg?branch=master)](https://github.com/rtrtarun/waitlist-service/actions/workflows/codeql.yml)
 ![Java](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)
 ![Maven](https://img.shields.io/badge/Maven-3.9-C71A36?logo=apachemaven&logoColor=white)
 ![JUnit](https://img.shields.io/badge/JUnit-5-25A162?logo=junit5&logoColor=white)
@@ -146,7 +149,9 @@ No Spring, no ORM and no UI, by design. Owner action O3 records the option of a 
 ├── src/test/java/...          Shared behavioural suite, both store tests, HTTP and contract tests, security tests
 ├── docs/                      Problem, design, architecture, security, tests, submission, AI use log
 ├── .claude/                   The AI workflow used to build this (skills and agents)
+├── .github/                   CI, release and CodeQL workflows; Dependabot
 ├── Dockerfile
+├── VERSION                    The release number (pom.xml must match)
 ├── docker-compose.yml         db + api; profile "test" adds testdb + tests
 └── pom.xml
 ```
@@ -300,6 +305,23 @@ The coverage report is at `target/site/jacoco/index.html`: 84.0% of lines and 78
 
 Every PDF acceptance criterion is traced to its tests in [submission.md](docs/submission.md#1-acceptance-criteria) and [test-strategy.md section 7](docs/test-strategy.md#7-traceability-pdf-acceptance-criteria-to-test-levels).
 
+### CI/CD
+
+GitHub Actions runs the same checks as the local test command. The design is in [docs/cicd.md](docs/cicd.md).
+
+| Workflow | Runs on | What it does |
+|---|---|---|
+| [CI](.github/workflows/ci.yml) | Every pull request (stacked ones too) and every push to `master` | `mvn -B verify` on a throwaway PostgreSQL 16. The build fails if any test is skipped. A job summary shows per-class counts and JaCoCo line and branch coverage. Then it builds the image and smoke-tests it (`/v1/health`, `/v1/openapi.yaml`) |
+| [Release](.github/workflows/release.yml) | Pushes to `master` that touch `src/`, `pom.xml`, `Dockerfile`, `VERSION` or the workflow; manual run | Checks `VERSION` against `pom.xml`, reruns CI as a gate, then publishes the image, scans it with Trivy, creates the GitHub Release, and pulls and runs the published image against PostgreSQL to prove it serves |
+| [CodeQL](.github/workflows/codeql.yml) | Pull requests, pushes to `master`, weekly | Static analysis for Java (`security-and-quality` queries) |
+| [Dependabot](.github/dependabot.yml) | Weekly | Update PRs for Maven, GitHub Actions and the Dockerfile base images |
+
+**Cutting a release.** The number lives in [`VERSION`](VERSION) only, and `pom.xml` `<version>` must equal it. Bump both in one PR, optionally add release notes as `docs/releases/<version>.md`, and merge. Versions `0.x` are published as pre-releases. If the version is already released, the release job leaves it unchanged.
+
+**Where releases live.**
+- Images: `ghcr.io/rtrtarun/waitlist-service:<version>` (also `<major.minor>`, `latest` and `sha-<commit>`). They are built for linux/amd64 and linux/arm64, with an SBOM and a build provenance attestation (`gh attestation verify oci://ghcr.io/rtrtarun/waitlist-service:<version> -R rtrtarun/waitlist-service`).
+- Jar: on the [GitHub Releases](https://github.com/rtrtarun/waitlist-service/releases) page, as `course-waitlist-<version>.jar` with its SHA-256.
+
 ---
 
 ## Documentation map
@@ -311,6 +333,7 @@ Every PDF acceptance criterion is traced to its tests in [submission.md](docs/su
 | See how the system is built | [Architecture](docs/architecture.md) |
 | See the authentication and authorization design | [Security design](docs/security-design.md) |
 | See how it is (and will be) tested | [Test strategy](docs/test-strategy.md) |
+| See how CI checks, versions and publishes it | [CI/CD design](docs/cicd.md) |
 | See what production would still need | [Production architecture](docs/production-architecture.md) |
 | Check the build against the assessment | [Submission readiness](docs/submission.md) |
 | Follow or pick up the work | [Implementation handbook](docs/implementation/README.md) (backlog, rules, progress, departures) |

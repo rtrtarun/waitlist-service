@@ -11,6 +11,7 @@ How the remaining work is built: one task at a time, by an implementer agent wor
 | [../production-architecture.md](../production-architecture.md) | Production checklist and gaps (source of milestone H2) |
 | [../test-strategy.md](../test-strategy.md) | Test levels, conventions, commands, gates (milestone T) |
 | [../submission.md](../submission.md) | Assessment compliance matrix, scope departures, submission cut line (milestone SUB) |
+| [../cicd.md](../cicd.md) | CI, versioned release, image publishing and scanning, CodeQL, Dependabot (milestone CI) |
 | `src/main/resources/openapi/openapi.yaml` | HTTP contract |
 
 Levels: **Routine** = an implementer (Sonnet) can do it from the brief. **Careful** = concurrency, security or transactions; implementer plus the `reviewer` agent, and the brief asks for the concurrency explanation. **Owner** = needs a decision from the repo owner first.
@@ -24,6 +25,8 @@ Levels: **Routine** = an implementer (Sonnet) can do it from the brief. **Carefu
 | O4 | **Decided 2026-12-12:** remote `origin` = github.com/rtrtarun/waitlist-service (public). `master` is the default branch; milestone work goes to a feature branch with a draft PR (S1 and T: PR #1). The assessment PDF stays out of the repository; commits use the owner's GitHub noreply identity and carry no attribution trailers | PR step of the `task` workflow | - |
 | O6 | Decide whether learner ids must reject ISO control characters (for example a newline inside the id). This changes domain behaviour: such ids would get 400 `INVALID_REQUEST` instead of today's domain result | A small domain task with shared tests, if approved | Ids with inner control characters are accepted; logs are sanitized |
 | O5 | Decide whether `Idempotency-Key` is needed (are there retrying clients?) | H2-07 | An immediate retry is safe (409, no duplicates), but a stale retry after a state change is not: enroll, then drop, then a delayed network retry of the first enroll re-enrolls the learner |
+| O7 | Deployment target for the published image (a container host, Kubernetes, a PaaS), and its secrets (cicd.md 7) | Any deployment beyond the release pipeline | Releases stop at GHCR, the GitHub Release and the `verify-published` job |
+| O8 | Repository settings: branch protection on `master` with the required checks `test` and `image` (and `e2e` after T-07); GHCR package visibility (public or private); Dependabot and code scanning alerts on (cicd.md 7) | CI as a merge requirement; anonymous image pulls | Checks run but are not required; the package keeps GitHub's default visibility |
 
 ## 3. Open gaps and constraints
 - The domain core (`CourseOfferingService`, both implementations, the abstract suite of 20 tests) is verified and must not change behaviour. Security wraps it; it does not modify it (security-design SD6, SD7).
