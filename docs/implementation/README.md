@@ -21,7 +21,7 @@ Levels: **Routine** = an implementer (Sonnet) can do it from the brief. **Carefu
 | O1 | Choose the production identity provider: JWKS URL, issuer, audience, and the roles claim location | Production deployment only. Any provider fits by configuration: `AUTH_ROLES_CLAIM` takes a claim name or a JSON Pointer (security-design 4.3) | Local and test use HS256 dev tokens (security-design 4.6) |
 | O2 | Approve the learner self-status endpoint (security-design 13). Recommended: without it a learner can check their position only by repeating a mutating enroll | S1-10 | Learners learn their status from enroll/drop responses |
 | O3 | Decide on the Spring Boot conversion (production-architecture section 8) | Nothing in S1/H2; both milestones are framework-free | Stay on the JDK HTTP server |
-| O4 | Add a git remote if PRs are wanted | PR step of the `task` workflow | Work stays on local feature branches; no push |
+| O4 | **Decided 2026-12-12:** remote `origin` = github.com/rtrtarun/waitlist-service (public). `master` is the default branch; milestone work goes to a feature branch with a draft PR (S1 and T: PR #1). The assessment PDF stays out of the repository; commits use the owner's GitHub noreply identity and carry no attribution trailers | PR step of the `task` workflow | - |
 | O6 | Decide whether learner ids must reject ISO control characters (for example a newline inside the id). This changes domain behaviour: such ids would get 400 `INVALID_REQUEST` instead of today's domain result | A small domain task with shared tests, if approved | Ids with inner control characters are accepted; logs are sanitized |
 | O5 | Decide whether `Idempotency-Key` is needed (are there retrying clients?) | H2-07 | An immediate retry is safe (409, no duplicates), but a stale retry after a state change is not: enroll, then drop, then a delayed network retry of the first enroll re-enrolls the learner |
 
@@ -116,7 +116,7 @@ For a Careful task, add: "Explain how the code behaves when two requests (or two
 9. Dependencies pinned to exact versions. A new dependency needs a one-line justification in section 8.
 10. Configuration only via environment variables, validated at startup with messages that name variables but never print values. No secret has a default in code.
 11. Run `verify` before reporting. Never report done with a failing or skipped PostgreSQL suite.
-12. Conventional Commits on the local feature branch. Never push or merge. Append an entry to `docs/ai-use-log.md` (ai-use-log skill) for every task.
+12. Conventional Commits on the feature branch, with no `Co-Authored-By` or other attribution trailer. Implementers never push; the lead pushes the branch after `verify` passes. Nobody merges without the owner. Append an entry to `docs/ai-use-log.md` (ai-use-log skill) for every task.
 
 ## 7. Progress
 | Milestone | Status | Notes |
