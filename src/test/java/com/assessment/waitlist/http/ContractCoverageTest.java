@@ -195,7 +195,7 @@ class ContractCoverageTest {
         return m;
     }
 
-    /** 500 scenarios (documented, currently not deliverable, see the pin above) run against a service whose every call throws. */
+    /** 500 scenarios (documented) run against a service whose every call throws. */
     private static Map<String, Scenario> failureScenarios() {
         Map<String, Scenario> m = new TreeMap<>();
         m.put("PUT " + ENROLL + " 500", f -> f.expect(500, "PUT", "/v1/offering/enrollments/s1"));
@@ -216,12 +216,9 @@ class ContractCoverageTest {
         for (var e : scenarios().entrySet()) {
             run(e.getValue(), false);
         }
-        // KNOWN GAP (reported with T-05, production code untouched): WaitlistHttpServer.handle closes the exchange
-        // (try-with-resources) before its catch block runs, so the documented 500 is never sent: the client sees the
-        // connection closed with no response. Until that is fixed this pins the gap; when a real 500 arrives this
-        // assertion fails and the pin must be replaced by a plain Fixture.expect(500, ...).
+        // 500 scenarios: every service call throws; the server must answer with a conforming problem+json 500.
         for (var e : failureScenarios().entrySet()) {
-            run(f -> assertThrows(java.io.IOException.class, () -> e.getValue().run(f), e.getKey()), true);
+            run(e.getValue(), true);
         }
         assertTrue(documented.size() >= 16, "spec unexpectedly small: " + documented);
     }

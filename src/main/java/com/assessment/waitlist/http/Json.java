@@ -40,8 +40,13 @@ final class Json {
                 + ",\"completedCourses\":" + array(new TreeSet<>(l.completedCourses())) + "}";
     }
 
-    static String error(String code, String message) {
-        return "{\"error\":{\"code\":" + quote(code) + ",\"message\":" + quote(message) + "}}";
+    /** RFC 9457 problem body for non-domain errors; the type slug is the lower-cased code with '-' for '_'. */
+    static String problem(int status, String title, String code, String detail) {
+        return "{\"type\":" + quote("urn:waitlist:problem:" + code.toLowerCase(java.util.Locale.ROOT).replace('_', '-'))
+                + ",\"title\":" + quote(title)
+                + ",\"status\":" + status
+                + ",\"detail\":" + quote(detail)
+                + ",\"code\":" + quote(code) + "}";
     }
 
     static String array(Collection<String> values) {
