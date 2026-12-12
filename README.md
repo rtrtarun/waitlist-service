@@ -312,14 +312,16 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 | Workflow | Runs on | What it does |
 |---|---|---|
 | [CI](.github/workflows/ci.yml) | Every pull request (stacked ones too) and every push to `master` | `mvn -B verify` on a throwaway PostgreSQL 16. The build fails if any test is skipped. A job summary shows per-class counts and JaCoCo line and branch coverage. Then it builds the image and smoke-tests it (`/v1/health`, `/v1/openapi.yaml`) |
-| [Release](.github/workflows/release.yml) | Pushes to `master` that touch `src/`, `pom.xml`, `Dockerfile`, `VERSION` or the workflow; manual run | Checks `VERSION` against `pom.xml`, reruns CI as a gate, then publishes the image, scans it with Trivy, creates the GitHub Release, and pulls and runs the published image against PostgreSQL to prove it serves |
+| [Release](.github/workflows/release.yml) | Pushes to `master` that touch `src/`, `pom.xml`, `Dockerfile`, `VERSION` or the workflow; manual run | Checks `VERSION` against `pom.xml`, reruns CI as a gate, then publishes the image, scans it with Trivy, creates the GitHub Release for a new version, and pulls and runs the published image against PostgreSQL to prove it serves |
 | [CodeQL](.github/workflows/codeql.yml) | Pull requests, pushes to `master`, weekly | Static analysis for Java (`security-and-quality` queries) |
 | [Dependabot](.github/dependabot.yml) | Weekly | Update PRs for Maven, GitHub Actions and the Dockerfile base images |
 
-**Cutting a release.** The number lives in [`VERSION`](VERSION) only, and `pom.xml` `<version>` must equal it. Bump both in one PR, optionally add release notes as `docs/releases/<version>.md`, and merge. Versions `0.x` are published as pre-releases. If the version is already released, the release job leaves it unchanged.
+**Cutting a release.** The number lives in [`VERSION`](VERSION) only, and `pom.xml` `<version>` must equal it. Bump both in one PR, optionally add release notes as `docs/releases/<version>.md`, and merge. Versions `0.x` are published as pre-releases.
+
+**Version tags are immutable.** Once a version is released, its image tags (`<version>`, `<major.minor>`, `latest`) and its GitHub Release never change. A merge that does not bump `VERSION` is still built, scanned and verified, but it is published only as `sha-<commit>` and the moving `edge` tag, with no new GitHub Release.
 
 **Where releases live.**
-- Images: `ghcr.io/rtrtarun/waitlist-service:<version>` (also `<major.minor>`, `latest` and `sha-<commit>`). They are built for linux/amd64 and linux/arm64, with an SBOM and a build provenance attestation (`gh attestation verify oci://ghcr.io/rtrtarun/waitlist-service:<version> -R rtrtarun/waitlist-service`).
+- Images: `ghcr.io/rtrtarun/waitlist-service:<version>` (also `<major.minor>`, `latest` and `sha-<commit>`; `edge` is the newest unreleased build of `master`). They are built for linux/amd64 and linux/arm64, with an SBOM and a build provenance attestation (`gh attestation verify oci://ghcr.io/rtrtarun/waitlist-service:<version> -R rtrtarun/waitlist-service`).
 - Jar: on the [GitHub Releases](https://github.com/rtrtarun/waitlist-service/releases) page, as `course-waitlist-<version>.jar` with its SHA-256.
 
 ---

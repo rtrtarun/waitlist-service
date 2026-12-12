@@ -2,6 +2,8 @@
 # release number is written; pom.xml <version> must equal it. Only the default
 # branch publishes. To cut a release: bump VERSION and pom.xml together in a PR,
 # optionally add docs/releases/<version>.md, and merge.
+# Version tags are immutable: a merge that does not bump VERSION publishes only
+# sha-<commit> and the moving edge tag, and creates no GitHub Release.
 name: Release
 
 on:
@@ -89,6 +91,7 @@ jobs:
     outputs:
       image: ${{ steps.name.outputs.image }}
       digest: ${{ steps.build.outputs.digest }}
+      released: ${{ steps.released.outputs.released }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
       MINOR: ${{ needs.version.outputs.minor }}
@@ -109,13 +112,45 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Warn if the version is already published
+      # Version tags are immutable. VERSION counts as released when its image
+      # tag or its GitHub Release exists; the release check also covers a
+      # registry error that is not a plain "not found".
+      - name: Check whether VERSION is already released
+        id: released
         env:
           IMAGE: ${{ steps.name.outputs.image }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          if docker buildx imagetools inspect "${IMAGE}:${VERSION}" >/dev/null 2>&1; then
-            echo "::warning::${IMAGE}:${VERSION} already exists and will be re-tagged; bump VERSION for a new release."
+          released=false
+          if err="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" 2>&1 >/dev/null)"; then
+            released=true
+          elif gh release view "v${VERSION}" >/dev/null 2>&1; then
+            released=true
+          elif ! grep -qi "not found" <<< "${err}"; then
+            echo "::warning::Could not read ${IMAGE}:${VERSION} from the registry and no release v${VERSION} exists; treating ${VERSION} as unreleased."
           fi
+          short="${GITHUB_SHA::7}"
+          if [ "${released}" = "true" ]; then
+            echo "::notice::${VERSION} is already released, so its tags stay unchanged. This build is published as sha-${short} and edge only; bump VERSION (and pom.xml) to release it."
+            label_version="${VERSION}+edge.${short}"
+          else
+            label_version="${VERSION}"
+          fi
+          {
+            echo "released=${released}"
+            echo "label_version=${label_version}"
+            echo "tags<<EOF_TAGS"
+            if [ "${released}" = "true" ]; then
+              echo "${IMAGE}:edge"
+            else
+              echo "${IMAGE}:${VERSION}"
+              echo "${IMAGE}:${MINOR}"
+              echo "${IMAGE}:latest"
+            fi
+            echo "${IMAGE}:sha-${GITHUB_SHA}"
+            echo "EOF_TAGS"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Build and push
         id: build
@@ -127,13 +162,9 @@ jobs:
           push: true
           provenance: mode=max
           sbom: true
-          tags: |
-            ${{ steps.name.outputs.image }}:${{ env.VERSION }}
-            ${{ steps.name.outputs.image }}:${{ env.MINOR }}
-            ${{ steps.name.outputs.image }}:latest
-            ${{ steps.name.outputs.image }}:sha-${{ github.sha }}
+          tags: ${{ steps.released.outputs.tags }}
           labels: |
-            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.version=${{ steps.released.outputs.label_version }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.title=waitlist-service
@@ -184,9 +215,11 @@ jobs:
           sarif_file: trivy-results.sarif
           category: trivy-image
 
+  # Only a build that pushed the version tags becomes a GitHub Release.
   release:
     name: release
     needs: [version, publish, scan]
+    if: ${{ needs.publish.outputs.released == 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -283,6 +316,7 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       IMAGE: ${{ needs.publish.outputs.image }}
       DIGEST: ${{ needs.publish.outputs.digest }}
+      RELEASED: ${{ needs.publish.outputs.released }}
     steps:
       - uses: docker/login-action@v4
         with:
@@ -290,14 +324,24 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The tags this run pushed must point at its digest: sha-<commit> always,
+      # plus <version> for a new release or edge for a build of a released version.
       - name: Pull the published image by digest
         run: |
-          resolved="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest}}' \
-            | python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])')"
-          if [ "${resolved}" != "${DIGEST}" ]; then
-            echo "::error::${IMAGE}:${VERSION} resolves to ${resolved}, expected ${DIGEST}"
-            exit 1
+          if [ "${RELEASED}" = "true" ]; then
+            tags=("sha-${GITHUB_SHA}" edge)
+          else
+            tags=("sha-${GITHUB_SHA}" "${VERSION}")
           fi
+          for tag in "${tags[@]}"; do
+            resolved="$(docker buildx imagetools inspect "${IMAGE}:${tag}" --format '{{json .Manifest}}' \
+              | python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])')"
+            if [ "${resolved}" != "${DIGEST}" ]; then
+              echo "::error::${IMAGE}:${tag} resolves to ${resolved}, expected ${DIGEST}"
+              exit 1
+            fi
+            echo "${IMAGE}:${tag} -> ${DIGEST}"
+          done
           docker pull "${IMAGE}@${DIGEST}"
 
       # The password is generated here, masked and never echoed (rule 5).
