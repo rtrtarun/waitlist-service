@@ -8,6 +8,9 @@ import com.assessment.waitlist.persistence.PostgresCourseOfferingService;
 import com.assessment.waitlist.persistence.PostgresLearnerDirectory;
 import com.assessment.waitlist.service.InMemoryCourseOfferingService;
 import com.assessment.waitlist.service.InMemoryLearnerDirectory;
+import com.assessment.waitlist.security.JwtTokenVerifier;
+import com.assessment.waitlist.security.SecuredWaitlistService;
+import com.assessment.waitlist.security.TokenVerifier;
 import com.zaxxer.hikari.HikariDataSource;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -19,6 +22,8 @@ import java.net.InetSocketAddress;
  *   <li>OFFERING_ID (CS201), CAPACITY (30), PREREQUISITES (comma-separated, default none)</li>
  *   <li>DATABASE_URL (jdbc:postgresql://host:5432/db), DB_USER, DB_PASSWORD, DB_POOL_SIZE (10):
  *       when DATABASE_URL is set the PostgreSQL store is used, otherwise state is in memory</li>
+ *   <li>AUTH_ISSUER, AUTH_AUDIENCE (required), exactly one of AUTH_JWKS_URL or AUTH_HMAC_SECRET (required),
+ *       AUTH_ROLES_CLAIM (roles): see security-design 4.5; startup fails with a message naming the variable</li>
  * </ul>
  */
 public final class WaitlistApiApplication {
@@ -46,7 +51,9 @@ public final class WaitlistApiApplication {
             System.out.println("Store: in-memory (set DATABASE_URL to use PostgreSQL)");
         }
 
-        var server = new WaitlistHttpServer(service, registry, new InetSocketAddress(address, cfg.port()));
+        TokenVerifier verifier = JwtTokenVerifier.fromConfig(System.getenv()); // fails fast, names variables only
+        var secured = new SecuredWaitlistService(service, registry);
+        var server = new WaitlistHttpServer(verifier, secured, new InetSocketAddress(address, cfg.port()));
         final HikariDataSource poolToClose = pool;
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             server.stop();

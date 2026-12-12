@@ -1,7 +1,11 @@
 package com.assessment.waitlist.http;
 
-import com.assessment.waitlist.api.CourseOfferingService;
-import com.assessment.waitlist.api.LearnerRegistry;
+import com.assessment.waitlist.security.AccessDeniedException;
+import com.assessment.waitlist.security.AuthenticationException;
+import com.assessment.waitlist.security.LogSanitizer;
+import com.assessment.waitlist.security.Principal;
+import com.assessment.waitlist.security.SecuredWaitlistService;
+import com.assessment.waitlist.security.TokenVerifier;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -17,8 +21,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * HTTP adapter over {@link CourseOfferingService}, built on the JDK's built-in server (no dependencies).
- * Contains no business logic: it parses the request, calls the service, and maps the result to HTTP.
+ * HTTP adapter over {@link SecuredWaitlistService}, built on the JDK's built-in server (no dependencies).
+ * Contains no business or policy logic: it authenticates the bearer token (security-design 4.1, 5.5), calls exactly
+ * one secured service method, and maps the result to HTTP.
  * The contract is published at GET /v1/openapi.yaml.
  */
 public final class WaitlistHttpServer {
@@ -27,15 +32,17 @@ public final class WaitlistHttpServer {
     private static final String PROBLEM_JSON = "application/problem+json; charset=utf-8";
     private static final int MAX_BODY_BYTES = 8192;
 
-    private final CourseOfferingService service;
-    private final LearnerRegistry directory;
+    private static final String BEARER_PREFIX = "Bearer ";
+
+    private final TokenVerifier verifier;
+    private final SecuredWaitlistService secured;
     private final HttpServer server;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
-    public WaitlistHttpServer(CourseOfferingService service, LearnerRegistry directory,
+    public WaitlistHttpServer(TokenVerifier verifier, SecuredWaitlistService secured,
                               InetSocketAddress address) throws IOException {
-        this.service = Objects.requireNonNull(service);
-        this.directory = Objects.requireNonNull(directory);
+        this.verifier = Objects.requireNonNull(verifier);
+        this.secured = Objects.requireNonNull(secured);
         this.server = HttpServer.create(address, 0);
         this.server.createContext("/", this::handle);
         this.server.setExecutor(executor);
@@ -77,51 +84,126 @@ public final class WaitlistHttpServer {
         problem(ex, 500, "Internal Server Error", "INTERNAL_ERROR", "Unexpected server error.");
     }
 
+    private enum Route { HEALTH, CONTRACT, OFFERING, ENROLLMENT, LEARNER }
+
+    /** Security-design 5.5: steps 1 (route, 404), 2 (public allow-list), 3 (authenticate), 4 (method, 405), 5 (one call). */
     private void route(HttpExchange ex) throws IOException {
         String method = ex.getRequestMethod();
         String[] seg = ex.getRequestURI().getRawPath().split("/", -1); // ["", "v1", ...]
-        if (seg.length < 3 || !seg[1].equals("v1")) {
-            notFound(ex);
+        Route route = null;
+        String allowed = null;
+        if (seg.length >= 3 && seg[1].equals("v1")) {
+            String resource = seg[2];
+            if (seg.length == 3 && resource.equals("health")) {
+                route = Route.HEALTH;
+                allowed = "GET";
+            } else if (seg.length == 3 && resource.equals("openapi.yaml")) {
+                route = Route.CONTRACT;
+                allowed = "GET";
+            } else if (seg.length == 3 && resource.equals("offering")) {
+                route = Route.OFFERING;
+                allowed = "GET";
+            } else if (seg.length == 5 && resource.equals("offering") && seg[3].equals("enrollments")) {
+                route = Route.ENROLLMENT;
+                allowed = "PUT, DELETE";
+            } else if (seg.length == 4 && resource.equals("learners")) {
+                route = Route.LEARNER;
+                allowed = "PUT";
+            }
+        }
+        if (route == null) {
+            notFound(ex); // step 1: no authentication needed to learn that a path does not exist
             return;
         }
-        String resource = seg[2];
-        if (seg.length == 3 && resource.equals("health")) {
-            if (!allow(ex, method, "GET")) {
+        String learnerId = null;
+        if (route == Route.ENROLLMENT || route == Route.LEARNER) {
+            try {
+                learnerId = decode(seg[seg.length - 1]);
+            } catch (IllegalArgumentException e) {
+                // Not expected (the JDK server rejects bad escapes); syntax-only, same for every caller (5.5).
+                problem(ex, 400, "Bad Request", "BAD_REQUEST", "Malformed request path.");
                 return;
             }
+        }
+        // Step 2: the public allow-list is exactly (GET, /v1/health) and (GET, /v1/openapi.yaml).
+        if (method.equals("GET") && route == Route.HEALTH) {
             send(ex, 200, "{\"status\":\"UP\"}");
-        } else if (seg.length == 3 && resource.equals("openapi.yaml")) {
-            if (!allow(ex, method, "GET")) {
-                return;
-            }
+            return;
+        }
+        if (method.equals("GET") && route == Route.CONTRACT) {
             sendContract(ex);
-        } else if (seg.length == 3 && resource.equals("offering")) {
-            if (!allow(ex, method, "GET")) {
-                return;
+            return;
+        }
+        Principal principal = authenticate(ex); // step 3
+        if (principal == null) {
+            return;
+        }
+        if (!allowedMethods(allowed).contains(method)) { // step 4
+            methodNotAllowed(ex, allowed);
+            return;
+        }
+        try { // step 5: exactly one SecuredWaitlistService call, then encode
+            switch (route) {
+                case OFFERING -> send(ex, 200, Json.snapshot(secured.snapshot(principal)));
+                case ENROLLMENT -> {
+                    if (method.equals("PUT")) {
+                        var result = secured.enroll(principal, learnerId);
+                        send(ex, HttpStatusMapper.forEnroll(result.status()), Json.enrollResult(result));
+                    } else {
+                        var result = secured.drop(principal, learnerId);
+                        send(ex, HttpStatusMapper.forDrop(result.status()), Json.dropResult(result));
+                    }
+                }
+                case LEARNER -> putLearner(ex, principal, learnerId);
+                default -> throw new IllegalStateException("unreachable route");
             }
-            send(ex, 200, Json.snapshot(service.getSnapshot()));
-        } else if (seg.length == 5 && resource.equals("offering") && seg[3].equals("enrollments")) {
-            String learnerId = decode(seg[4]);
-            if (method.equals("PUT")) {
-                var result = service.enroll(learnerId);
-                send(ex, HttpStatusMapper.forEnroll(result.status()), Json.enrollResult(result));
-            } else if (method.equals("DELETE")) {
-                var result = service.drop(learnerId);
-                send(ex, HttpStatusMapper.forDrop(result.status()), Json.dropResult(result));
-            } else {
-                methodNotAllowed(ex, "PUT, DELETE");
-            }
-        } else if (seg.length == 4 && resource.equals("learners")) {
-            if (!allow(ex, method, "PUT")) {
-                return;
-            }
-            putLearner(ex, decode(seg[3]));
-        } else {
-            notFound(ex);
+        } catch (AccessDeniedException e) {
+            // Fixed text; the missing permission was already logged by SecuredWaitlistService.
+            problem(ex, 403, "Forbidden", "FORBIDDEN", "You are not allowed to perform this operation.");
         }
     }
 
-    private void putLearner(HttpExchange ex, String learnerId) throws IOException {
+    private static List<String> allowedMethods(String allowed) {
+        return List.of(allowed.split(", "));
+    }
+
+    /**
+     * Security-design 4.1. Returns the principal, or null after writing the 401. The reason a token was rejected is
+     * logged at DEBUG (sanitized, never the token) and never sent to the client.
+     */
+    private Principal authenticate(HttpExchange ex) throws IOException {
+        List<String> headers = ex.getRequestHeaders().get("Authorization");
+        if (headers == null || headers.isEmpty()) {
+            return unauthorized(ex, false);
+        }
+        if (headers.size() > 1) {
+            return unauthorized(ex, true); // never read only the first of several headers
+        }
+        String value = headers.get(0);
+        if (value == null || value.length() < BEARER_PREFIX.length()
+                || !value.regionMatches(true, 0, BEARER_PREFIX, 0, BEARER_PREFIX.length())) {
+            return unauthorized(ex, false);
+        }
+        String token = value.substring(BEARER_PREFIX.length());
+        if (token.isEmpty() || token.charAt(0) == ' ') { // non-empty token after a single space
+            return unauthorized(ex, true);
+        }
+        try {
+            return verifier.verify(token);
+        } catch (AuthenticationException e) {
+            LOG.log(System.Logger.Level.DEBUG, "token rejected: {0}", LogSanitizer.sanitize(e.getMessage()));
+            return unauthorized(ex, true);
+        }
+    }
+
+    private Principal unauthorized(HttpExchange ex, boolean invalidToken) throws IOException {
+        ex.getResponseHeaders().set("WWW-Authenticate",
+                invalidToken ? "Bearer realm=\"waitlist\", error=\"invalid_token\"" : "Bearer realm=\"waitlist\"");
+        problem(ex, 401, "Unauthorized", "UNAUTHORIZED", "Missing or invalid bearer token.");
+        return null;
+    }
+
+    private void putLearner(HttpExchange ex, Principal principal, String learnerId) throws IOException {
         try {
             Set<String> courses = new HashSet<>();
             String query = ex.getRequestURI().getRawQuery();
@@ -138,7 +220,7 @@ public final class WaitlistHttpServer {
                     }
                 }
             }
-            var learner = directory.registerLearner(learnerId, courses);
+            var learner = secured.putLearner(principal, learnerId, courses);
             send(ex, 200, Json.learner(learner));
         } catch (IllegalArgumentException e) {
             problem(ex, 400, "Bad Request", "BAD_REQUEST", e.getMessage());

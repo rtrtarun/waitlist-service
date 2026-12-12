@@ -15,6 +15,10 @@ info:
     setup validation 400, unknown path 404, 405 with an Allow header, 500) is RFC 9457
     application/problem+json with the Problem schema. A malformed request URI (for example a bad
     percent-escape) can receive a plain-HTML 400 from the server itself, before the application runs.
+
+    Authentication: every operation except GET /v1/health and GET /v1/openapi.yaml requires an
+    `Authorization: Bearer <token>` header; without a valid token the response is 401 with a
+    WWW-Authenticate header, and an authenticated caller who lacks permission gets 403.
 servers:
   - url: http://localhost:8080
 tags:
@@ -36,6 +40,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OfferingSnapshot'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /v1/offering/enrollments/{learnerId}:
     parameters:
       - $ref: '#/components/parameters/LearnerId'
@@ -82,6 +90,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EnrollResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
     delete:
@@ -107,6 +119,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DropResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
   /v1/learners/{learnerId}:
@@ -133,6 +149,10 @@ paths:
                 $ref: '#/components/schemas/Learner'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
   /v1/health:
@@ -174,6 +194,23 @@ components:
       schema:
         type: string
   responses:
+    Unauthorized:
+      description: Missing or invalid bearer token (problem details, code UNAUTHORIZED; fixed detail text, never the reason)
+      headers:
+        WWW-Authenticate:
+          description: Bearer realm="waitlist"; adds error="invalid_token" when a token was presented and rejected.
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: Authenticated but not allowed (problem details, code FORBIDDEN; fixed detail text)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     BadRequest:
       description: Invalid input (problem details, code BAD_REQUEST)
       content:

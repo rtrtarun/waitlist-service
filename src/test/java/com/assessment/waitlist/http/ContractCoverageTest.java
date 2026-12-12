@@ -90,19 +90,29 @@ class ContractCoverageTest {
     private static final String ENROLL = "/v1/offering/enrollments/{learnerId}";
 
     private record Fixture(WaitlistHttpServer server, HttpClient client, String base) {
-        /** Sends the request and requires the response to conform to the contract and to carry the status. */
+        /** Sends the request as an admin and requires the response to conform to the contract and carry the status. */
         void expect(int status, String method, String path) throws Exception {
-            exchange(status, method, path, null);
+            exchange(status, method, path, null, HttpTestAuth.admin());
+        }
+
+        /** Same, with an explicit bearer token (null sends no Authorization header). */
+        void expectAs(String token, int status, String method, String path) throws Exception {
+            exchange(status, method, path, null, token);
         }
 
         /** For a blank or empty learnerId: the request is invalid by the spec itself, so only the response is validated. */
         void expectInvalidId(int status, String method, String path, String template) throws Exception {
-            exchange(status, method, path, template);
+            exchange(status, method, path, template, HttpTestAuth.admin());
         }
 
-        private void exchange(int status, String method, String path, String invalidRequestTemplate) throws Exception {
-            HttpRequest req = HttpRequest.newBuilder(URI.create(base + path))
-                    .method(method, HttpRequest.BodyPublishers.noBody()).build();
+        private void exchange(int status, String method, String path, String invalidRequestTemplate, String token)
+                throws Exception {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(base + path))
+                    .method(method, HttpRequest.BodyPublishers.noBody());
+            if (token != null) {
+                builder.header("Authorization", "Bearer " + token);
+            }
+            HttpRequest req = builder.build();
             HttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());
             String type = res.headers().firstValue("Content-Type").orElse(null);
             if (invalidRequestTemplate == null) {
@@ -116,7 +126,7 @@ class ContractCoverageTest {
     }
 
     private static Fixture start(CourseOfferingService service, LearnerRegistry directory) throws Exception {
-        var server = new WaitlistHttpServer(service, directory, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+        var server = new WaitlistHttpServer(HttpTestAuth.verifier(), HttpTestAuth.secured(service, directory), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
         server.start();
         return new Fixture(server, HttpClient.newHttpClient(), "http://127.0.0.1:" + server.port());
     }
@@ -162,6 +172,15 @@ class ContractCoverageTest {
         m.put("GET /v1/health 200", f -> f.expect(200, "GET", "/v1/health"));
         m.put("GET /v1/openapi.yaml 200", f -> f.expect(200, "GET", "/v1/openapi.yaml"));
         m.put("GET /v1/offering 200", f -> f.expect(200, "GET", "/v1/offering"));
+        for (String[] r : new String[][] {{"GET", "/v1/offering"}, {"PUT", "/v1/offering/enrollments/s1"},
+                {"DELETE", "/v1/offering/enrollments/s1"}, {"PUT", "/v1/learners/a"}}) {
+            String template = r[1].replace("/s1", "/{learnerId}").replace("/learners/a", "/learners/{learnerId}");
+            m.put(r[0] + " " + template + " 401", f -> f.expectAs(null, 401, r[0], r[1]));
+        }
+        m.put("GET /v1/offering 403", f -> f.expectAs(HttpTestAuth.token("a", "LEARNER"), 403, "GET", "/v1/offering"));
+        m.put("PUT " + ENROLL + " 403", f -> f.expectAs(HttpTestAuth.token("a", "LEARNER"), 403, "PUT", "/v1/offering/enrollments/b"));
+        m.put("DELETE " + ENROLL + " 403", f -> f.expectAs(HttpTestAuth.token("a", "LEARNER"), 403, "DELETE", "/v1/offering/enrollments/b"));
+        m.put("PUT /v1/learners/{learnerId} 403", f -> f.expectAs(HttpTestAuth.token("r", "REGISTRAR"), 403, "PUT", "/v1/learners/a"));
         m.put("PUT /v1/learners/{learnerId} 200", f -> f.expect(200, "PUT", "/v1/learners/a?completedCourses=CS101,MATH100"));
         m.put("PUT /v1/learners/{learnerId} 400", f -> f.expect(400, "PUT", "/v1/learners/%20x"));
         m.put("PUT " + ENROLL + " 201", f -> {

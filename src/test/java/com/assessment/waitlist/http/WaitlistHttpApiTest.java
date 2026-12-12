@@ -36,7 +36,8 @@ class WaitlistHttpApiTest {
     void start() throws IOException {
         var directory = new InMemoryLearnerDirectory();
         var service = new InMemoryCourseOfferingService(new OfferingConfig("CS201", 2, Set.of("CS101")), directory);
-        server = new WaitlistHttpServer(service, directory, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+        server = new WaitlistHttpServer(HttpTestAuth.verifier(), HttpTestAuth.secured(service, directory),
+                new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
         server.start();
         client = HttpClient.newHttpClient();
         base = "http://127.0.0.1:" + server.port();
@@ -47,10 +48,21 @@ class WaitlistHttpApiTest {
         server.stop();
     }
 
+    /** Default caller for the functional tests: an admin (may do everything). */
+    private final String adminToken = HttpTestAuth.admin();
+
     private HttpResponse<String> send(String method, String path) throws Exception {
-        HttpRequest req = HttpRequest.newBuilder(URI.create(base + path))
-                .method(method, HttpRequest.BodyPublishers.noBody()).build();
-        return client.send(req, HttpResponse.BodyHandlers.ofString());
+        return sendAs(adminToken, method, path);
+    }
+
+    /** {@code token == null} sends no Authorization header. */
+    private HttpResponse<String> sendAs(String token, String method, String path) throws Exception {
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + path))
+                .method(method, HttpRequest.BodyPublishers.noBody());
+        if (token != null) {
+            b.header("Authorization", "Bearer " + token);
+        }
+        return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private static String contentType(HttpResponse<String> res) {
@@ -206,7 +218,8 @@ class WaitlistHttpApiTest {
 
     @Test
     void unexpectedFailureReturnsProblemJson500AndTheServerKeepsServing() throws Exception {
-        var failing = new WaitlistHttpServer(throwing(CourseOfferingService.class), throwing(LearnerRegistry.class),
+        var failing = new WaitlistHttpServer(HttpTestAuth.verifier(),
+                HttpTestAuth.secured(throwing(CourseOfferingService.class), throwing(LearnerRegistry.class)),
                 new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
         failing.start();
         try {
@@ -214,6 +227,7 @@ class WaitlistHttpApiTest {
             for (String[] r : new String[][] {{"PUT", "/v1/offering/enrollments/s1"}, {"DELETE", "/v1/offering/enrollments/s1"},
                     {"PUT", "/v1/learners/a"}, {"GET", "/v1/offering"}}) {
                 HttpResponse<String> res = client.send(HttpRequest.newBuilder(URI.create(failBase + r[1]))
+                        .header("Authorization", "Bearer " + adminToken)
                         .method(r[0], HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
                 assertEquals(500, res.statusCode(), r[0] + " " + r[1]);
                 assertProblem(res, 500, "Internal Server Error", "INTERNAL_ERROR", "Unexpected server error.");
@@ -232,6 +246,296 @@ class WaitlistHttpApiTest {
                 (proxy, method, args) -> {
                     throw new IllegalStateException("injected failure");
                 });
+    }
+
+    // ---- Authentication and authorization (security-design 4.1, 5.5, 7, 10) ----
+
+    private static final String UNAUTH = "Bearer realm=\"waitlist\"";
+    private static final String INVALID = "Bearer realm=\"waitlist\", error=\"invalid_token\"";
+    private static final String ENROLL_T = ENROLL;
+
+    private final String learnerA = HttpTestAuth.token("a", "LEARNER");
+    private final String registrar = HttpTestAuth.token("reg", "REGISTRAR");
+
+    private void assert401(HttpResponse<String> res, String wwwAuthenticate) {
+        assertEquals(401, res.statusCode());
+        assertEquals(wwwAuthenticate, res.headers().firstValue("WWW-Authenticate").orElse(null));
+        assertProblem(res, 401, "Unauthorized", "UNAUTHORIZED", "Missing or invalid bearer token.");
+    }
+
+    private void assert403(HttpResponse<String> res) {
+        assertEquals(403, res.statusCode());
+        assertProblem(res, 403, "Forbidden", "FORBIDDEN", "You are not allowed to perform this operation.");
+    }
+
+    /** Response-only contract check against a named operation (for ids the request validator cannot match). */
+    private HttpResponse<String> asTemplate(String token, String method, String path, String template) throws Exception {
+        HttpResponse<String> res = sendAs(token, method, path);
+        OpenApiContract.assertInvalidRequestResponseConforms(method, template, res.statusCode(), contentType(res), res.body());
+        return res;
+    }
+
+    private HttpResponse<String> conforming(String token, String method, String path) throws Exception {
+        HttpResponse<String> res = sendAs(token, method, path);
+        OpenApiContract.assertConforms(method, path, res.statusCode(), contentType(res), res.body());
+        return res;
+    }
+
+    @Test
+    void protectedRoutesWithoutTokenAre401WithChallenge() throws Exception {
+        for (String[] r : new String[][] {{"GET", "/v1/offering"}, {"PUT", "/v1/offering/enrollments/s1"},
+                {"DELETE", "/v1/offering/enrollments/s1"}, {"PUT", "/v1/learners/a"}}) {
+            assert401(conforming(null, r[0], r[1]), UNAUTH);
+        }
+    }
+
+    @Test
+    void invalidTokensAre401WithInvalidTokenChallengeAndNoReasonLeaks() throws Exception {
+        String expired = HttpTestAuth.sign(new com.nimbusds.jwt.JWTClaimsSet.Builder().issuer(HttpTestAuth.ISS)
+                .audience(HttpTestAuth.AUD).subject("a").issueTime(new java.util.Date(0))
+                .expirationTime(new java.util.Date(1000)).claim("roles", java.util.List.of("ADMIN")).build(),
+                HttpTestAuth.SECRET);
+        String wrongKey = HttpTestAuth.sign(new com.nimbusds.jwt.JWTClaimsSet.Builder().issuer(HttpTestAuth.ISS)
+                .audience(HttpTestAuth.AUD).subject("a").issueTime(new java.util.Date())
+                .expirationTime(new java.util.Date(System.currentTimeMillis() + 60_000)).claim("roles", java.util.List.of("ADMIN")).build(),
+                "a-different-secret-that-is-long-enough-for-hs256");
+        for (String bad : new String[] {"garbage", "a.b.c", expired, wrongKey, adminToken + "x"}) {
+            HttpResponse<String> res = conforming(bad, "GET", "/v1/offering");
+            assert401(res, INVALID);
+            assertFalse(res.body().contains("expired") || res.body().contains(bad));
+        }
+    }
+
+    @Test
+    void schemeAndHeaderShapeRules() throws Exception {
+        // Wrong scheme or no credentials: plain challenge. Two spaces before the token: a presented but invalid credential.
+        assert401(sendWithAuthorization("Basic dXNlcjpwYXNz"), UNAUTH);
+        assert401(sendWithAuthorization("Bearer"), UNAUTH);
+        assert401(sendWithAuthorization("Bearer "), UNAUTH); // the server trims the trailing space: same as "Bearer"
+        assert401(sendWithAuthorization("Bearer  " + adminToken), INVALID); // two spaces: not a single space
+        assert401(sendWithAuthorization(adminToken), UNAUTH);
+        // The scheme is case-insensitive.
+        assertEquals(200, sendWithAuthorization("bearer " + adminToken).statusCode());
+        assertEquals(200, sendWithAuthorization("BEARER " + adminToken).statusCode());
+    }
+
+    private HttpResponse<String> sendWithAuthorization(String value) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create(base + "/v1/offering")).header("Authorization", value).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void twoAuthorizationHeadersAre401EvenWhenOneIsValid() throws Exception {
+        HttpResponse<String> res = client.send(HttpRequest.newBuilder(URI.create(base + "/v1/offering"))
+                .header("Authorization", "Bearer " + adminToken).header("Authorization", "Bearer " + adminToken).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assert401(res, INVALID);
+    }
+
+    @Test
+    void tokenOver16KbIs401WithoutBeingParsed() throws Exception {
+        assert401(sendWithAuthorization("Bearer " + "x".repeat(16 * 1024 + 1)), INVALID);
+    }
+
+    @Test
+    void publicEndpointsNeedNoTokenAndIgnoreABadOne() throws Exception {
+        assertEquals(200, conforming(null, "GET", "/v1/health").statusCode());
+        assertEquals(200, conforming(null, "GET", "/v1/openapi.yaml").statusCode());
+        assertEquals(200, conforming("not-a-token", "GET", "/v1/health").statusCode());
+        assertEquals(200, conforming("not-a-token", "GET", "/v1/openapi.yaml").statusCode());
+        HttpResponse<String> health = conforming(null, "GET", "/v1/health");
+        assertEquals("{\"status\":\"UP\"}", health.body());
+    }
+
+    @Test
+    void otherMethodsOnPublicPathsAreProtected() throws Exception {
+        for (String path : new String[] {"/v1/health", "/v1/openapi.yaml"}) {
+            HttpResponse<String> none = sendAs(null, "POST", path);
+            OpenApiContract.assertUndocumented("validation.request.operation.notAllowed", "POST", path,
+                    none.statusCode(), contentType(none), none.body());
+            assert401(none, UNAUTH);
+            for (String token : new String[] {learnerA, adminToken}) {
+                HttpResponse<String> res = sendAs(token, "POST", path);
+                OpenApiContract.assertUndocumented("validation.request.operation.notAllowed", "POST", path,
+                        res.statusCode(), contentType(res), res.body());
+                assertEquals(405, res.statusCode());
+                assertEquals("GET", res.headers().firstValue("Allow").orElse(null));
+                assertProblem(res, 405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Allowed: GET");
+            }
+        }
+    }
+
+    @Test
+    void unknownPathsAre404WithoutAToken() throws Exception {
+        HttpResponse<String> res = sendAs(null, "GET", "/v1/nothing");
+        assertEquals(404, res.statusCode());
+        assertProblem(res, 404, "Not Found", "NOT_FOUND", "No such resource.");
+        assertEquals(404, sendAs("garbage", "PUT", "/v1/offering/enrollments/a/b").statusCode());
+    }
+
+    @Test
+    void learnerOwnIdAndStaffRights() throws Exception {
+        learner("a", "CS101");
+        learner("b", "CS101");
+        assertEquals(201, conforming(learnerA, "PUT", "/v1/offering/enrollments/a").statusCode());
+        assertEquals(200, conforming(learnerA, "DELETE", "/v1/offering/enrollments/a").statusCode());
+        assert403(conforming(learnerA, "PUT", "/v1/offering/enrollments/b"));
+        assert403(conforming(learnerA, "DELETE", "/v1/offering/enrollments/b"));
+        assert403(conforming(learnerA, "GET", "/v1/offering"));
+        assert403(conforming(learnerA, "PUT", "/v1/learners/a"));
+        assert403(conforming(registrar, "PUT", "/v1/learners/a"));
+        assertEquals(200, conforming(registrar, "GET", "/v1/offering").statusCode());
+        assertEquals(201, conforming(registrar, "PUT", "/v1/offering/enrollments/b").statusCode());
+        assertEquals(200, conforming(registrar, "DELETE", "/v1/offering/enrollments/b").statusCode());
+        assertEquals(200, conforming(adminToken, "PUT", "/v1/learners/c?completedCourses=CS101").statusCode());
+    }
+
+    @Test
+    void authenticatedCallerWithNoRecognisedRoleIsDeniedEverything() throws Exception {
+        String none = HttpTestAuth.token("a");
+        String unknownOnly = HttpTestAuth.token("a", "SUPERUSER", "teacher");
+        for (String token : new String[] {none, unknownOnly}) {
+            assert403(conforming(token, "GET", "/v1/offering"));
+            assert403(conforming(token, "PUT", "/v1/offering/enrollments/a"));
+            assert403(conforming(token, "DELETE", "/v1/offering/enrollments/a"));
+            assert403(conforming(token, "PUT", "/v1/learners/a"));
+        }
+    }
+
+    @Test
+    void identityIsOnlyTheTokenSubject() throws Exception {
+        learner("a", "CS101");
+        learner("b", "CS101");
+        // Query parameters and headers claiming to be "b" or "admin" change nothing.
+        HttpResponse<String> viaQuery = conforming(learnerA, "PUT", "/v1/offering/enrollments/b?learnerId=a&sub=b&role=ADMIN");
+        assert403(viaQuery);
+        HttpResponse<String> viaHeaders = client.send(HttpRequest.newBuilder(URI.create(base + "/v1/offering/enrollments/b"))
+                .header("Authorization", "Bearer " + learnerA).header("X-Learner-Id", "b").header("X-Role", "ADMIN")
+                .PUT(HttpRequest.BodyPublishers.ofString("{\"learnerId\":\"b\",\"roles\":[\"ADMIN\"]}")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assert403(viaHeaders);
+        assertTrue(call("GET", "/v1/offering").body().contains("\"enrolledIds\":[]")); // state unchanged
+    }
+
+    @Test
+    void denialsChangeNothing() throws Exception {
+        learner("a", "CS101");
+        learner("b", "CS101");
+        assertEquals(201, call("PUT", "/v1/offering/enrollments/b").statusCode());
+        String before = call("GET", "/v1/offering").body();
+        assert403(conforming(learnerA, "DELETE", "/v1/offering/enrollments/b"));
+        assert403(conforming(learnerA, "PUT", "/v1/learners/a?completedCourses=X"));
+        assertEquals(before, call("GET", "/v1/offering").body());
+        assertEquals("{\"learnerId\":\"a\",\"completedCourses\":[\"CS101\"]}", call("PUT", "/v1/learners/a?completedCourses=CS101").body());
+    }
+
+    // ---- Ordering (security-design 5.5) ----
+
+    @Test
+    void orderingAuthenticationBeforeMethodAndPolicyBeforeValidation() throws Exception {
+        // POST to a protected path: 401 without a token, 405 with one.
+        HttpResponse<String> noToken = sendAs(null, "POST", "/v1/offering/enrollments/s1");
+        OpenApiContract.assertUndocumented("validation.request.operation.notAllowed", "POST", "/v1/offering/enrollments/s1",
+                noToken.statusCode(), contentType(noToken), noToken.body());
+        assert401(noToken, UNAUTH);
+        HttpResponse<String> withToken = sendAs(learnerA, "POST", "/v1/offering/enrollments/s1");
+        assertEquals(405, withToken.statusCode());
+        assertEquals("PUT, DELETE", withToken.headers().firstValue("Allow").orElse(null));
+        // A learner gets 403 for a blank-ish id (not their own id); an admin gets the domain 400.
+        assert403(conforming(learnerA, "PUT", "/v1/offering/enrollments/%20s1%20"));
+        HttpResponse<String> admin = conforming(adminToken, "PUT", "/v1/offering/enrollments/%20s1%20");
+        assertEquals(400, admin.statusCode());
+        assertEquals(JSON_TYPE, contentType(admin));
+        assertTrue(admin.body().contains("\"status\":\"INVALID_REQUEST\""));
+        // 403 beats domain 404: a learner may not probe other ids.
+        assert403(conforming(learnerA, "PUT", "/v1/offering/enrollments/ghost"));
+    }
+
+    // ---- Path-segment edge cases (security-design 5.5 table) ----
+
+    private void edgeRow(String segment, int adminStatus, String adminBodyPart, String adminType) throws Exception {
+        String path = "/v1/offering/enrollments/" + segment;
+        for (String method : new String[] {"PUT", "DELETE"}) {
+            assert401(asTemplate(null, method, path, ENROLL_T), UNAUTH);
+            assert403(asTemplate(learnerA, method, path, ENROLL_T));
+            HttpResponse<String> admin = asTemplate(adminToken, method, path, ENROLL_T);
+            assertEquals(adminStatus, admin.statusCode(), method + " " + path);
+            assertEquals(adminType, contentType(admin));
+            assertTrue(admin.body().contains(adminBodyPart), admin.body());
+        }
+    }
+
+    @Test
+    void edgeEmptySegment() throws Exception {
+        edgeRow("", 400, "\"status\":\"INVALID_REQUEST\"", JSON_TYPE);
+    }
+
+    @Test
+    void edgeLeadingOrTrailingSpace() throws Exception {
+        edgeRow("%20a", 400, "\"status\":\"INVALID_REQUEST\"", JSON_TYPE);
+        edgeRow("a%20", 400, "\"status\":\"INVALID_REQUEST\"", JSON_TYPE);
+    }
+
+    @Test
+    void edgeEncodedSlashPlusInvalidUtf8AndNewline() throws Exception {
+        edgeRow("a%2Fb", 404, "\"learnerId\":\"a/b\"", JSON_TYPE);
+        edgeRow("a+b", 404, "\"learnerId\":\"a+b\"", JSON_TYPE);
+        edgeRow("%FF", 404, "\"learnerId\":\"�\"", JSON_TYPE);
+        edgeRow("a%0Ab", 404, "\"learnerId\":\"a\\nb\"", JSON_TYPE);
+    }
+
+    @Test
+    void edgeOwnIdIsAllowedForTheLearnerAndAdmin() throws Exception {
+        learner("a", "CS101");
+        assert401(conforming(null, "PUT", "/v1/offering/enrollments/a"), UNAUTH);
+        assertEquals(201, conforming(learnerA, "PUT", "/v1/offering/enrollments/a").statusCode());
+        assertEquals(200, conforming(adminToken, "DELETE", "/v1/offering/enrollments/a").statusCode());
+    }
+
+    @Test
+    void edgeMalformedEscapeIsAnHtml400FromTheJdkServerForEveryCaller() throws Exception {
+        for (String token : new String[] {null, learnerA, adminToken}) {
+            String raw = rawRequest("GET /v1/offering/enrollments/%zz HTTP/1.1", token);
+            assertTrue(raw.startsWith("HTTP/1.1 400"), raw);
+            assertTrue(raw.toLowerCase().contains("content-type: text/html"), raw);
+        }
+    }
+
+    private String rawRequest(String requestLine, String token) throws Exception {
+        try (java.net.Socket socket = new java.net.Socket(InetAddress.getLoopbackAddress(), server.port())) {
+            String auth = token == null ? "" : "Authorization: Bearer " + token + "\r\n";
+            socket.getOutputStream().write((requestLine + "\r\nHost: localhost\r\n" + auth + "Connection: close\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    @Test
+    void deniedNewlineTargetProducesOneLogLine() throws Exception {
+        java.util.logging.Logger jul = java.util.logging.Logger.getLogger(
+                com.assessment.waitlist.security.SecuredWaitlistService.class.getName());
+        java.util.List<String> lines = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Handler capture = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                lines.add(new java.util.logging.SimpleFormatter().formatMessage(r));
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        java.util.logging.Level previous = jul.getLevel();
+        jul.setLevel(java.util.logging.Level.ALL);
+        jul.addHandler(capture);
+        try {
+            assert403(asTemplate(learnerA, "PUT", "/v1/offering/enrollments/a%0Ab", ENROLL_T));
+        } finally {
+            jul.removeHandler(capture);
+            jul.setLevel(previous);
+        }
+        assertEquals(1, lines.size(), lines.toString());
+        assertTrue(lines.get(0).contains("a\\nb"), lines.get(0));
+        assertFalse(lines.get(0).contains("\n") || lines.get(0).contains("\r"));
+        assertFalse(lines.get(0).contains(learnerA), "the token must never be logged");
     }
 
     // ---- Contract tests: published OpenAPI document vs. implementation ----
