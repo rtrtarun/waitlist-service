@@ -21,7 +21,7 @@ Status: **Designed** (milestone CI, tasks CI-01 to CI-03 in section 9). Modelled
 ## 3. `ci.yml`: continuous integration
 Settings for the whole workflow:
 - `permissions: contents: read`;
-- `concurrency: ci-${{ github.workflow }}-${{ github.ref }}` with `cancel-in-progress: true`. Inside a called workflow `github.workflow` is the caller's name, so the `gate` call from `release.yml` and the CI run of the same push are in different groups and never cancel each other;
+- `concurrency` with `cancel-in-progress: true`. The group is `ci-${{ github.workflow }}-latest-pr` for every pull request not opened by Dependabot, and `ci-${{ github.workflow }}-${{ github.ref }}` otherwise. So only the newest PR update runs: a push to any PR cancels the in-progress and queued CI of other PRs, which then show as cancelled until pushed again or re-run. Dependabot PRs keep their own group per ref and never cancel yours. `codeql.yml` follows the same rule. Inside a called workflow `github.workflow` is the caller's name, so the `gate` call from `release.yml` and the CI run of the same push are in different groups and never cancel each other;
 - actions pinned to a major version tag.
 
 | Job | Steps | Passes when |

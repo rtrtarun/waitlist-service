@@ -11,8 +11,9 @@ on:
 permissions:
   contents: read
 
+# Same rule as ci.yml: only the newest non-Dependabot PR update is analysed.
 concurrency:
-  group: codeql-${{ github.ref }}
+  group: codeql-${{ github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && 'latest-pr' || github.ref }}
   cancel-in-progress: true
 
 jobs:
