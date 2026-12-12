@@ -1,0 +1,228 @@
+package com.assessment.waitlist.http;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.assessment.waitlist.api.CourseOfferingService;
+import com.assessment.waitlist.api.LearnerRegistry;
+import com.assessment.waitlist.model.OfferingConfig;
+import com.assessment.waitlist.service.InMemoryCourseOfferingService;
+import com.assessment.waitlist.service.InMemoryLearnerDirectory;
+import java.lang.reflect.Proxy;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Contract checks (test-strategy 6.5): the file is valid, its examples hold, the hook rejects bad responses,
+ * and every documented (method, path, status) is produced by exactly one scenario below.
+ * Documented exclusion: the JDK server's HTML 400 for malformed percent-escapes (security-design 5.5), which
+ * is produced before the application handler runs and so cannot be matched against the file.
+ */
+class ContractCoverageTest {
+
+    // ---- spec validity, examples, negative self-test ----
+
+    @Test
+    void specIsValidOpenApi() {
+        assertEquals(java.util.List.of(), OpenApiContract.specErrors());
+    }
+
+    @Test
+    void everyExampleValidatesAgainstItsSchema() {
+        assertEquals(java.util.List.of(), OpenApiContract.exampleViolations(OpenApiContract.specText()));
+    }
+
+    @Test
+    void exampleCheckRejectsAnExampleThatBreaksItsSchema() {
+        String bad = """
+                openapi: 3.0.3
+                info: {title: t, version: '1'}
+                paths: {}
+                components:
+                  schemas:
+                    Kind:
+                      type: string
+                      enum: [A, B]
+                      example: C
+                """;
+        assertFalse(OpenApiContract.exampleViolations(bad).isEmpty());
+    }
+
+    @Test
+    void hookRejectsResponseWithValueOutsideSchemaEnum() {
+        assertThrows(AssertionError.class, () -> OpenApiContract.assertConforms(
+                "GET", "/v1/health", 200, "application/json", "{\"status\":\"BOGUS\"}"));
+    }
+
+    @Test
+    void hookRejectsProblemBodySentAsApplicationJson() {
+        String problem = "{\"type\":\"about:blank\",\"title\":\"Not Found\",\"status\":404}";
+        assertThrows(AssertionError.class, () -> OpenApiContract.assertConforms(
+                "PUT", "/v1/offering/enrollments/s1", 404, "application/json", problem));
+    }
+
+    @Test
+    void hookRejectsWrongContentTypeAndUndocumentedStatus() {
+        assertThrows(AssertionError.class, () -> OpenApiContract.assertConforms(
+                "GET", "/v1/health", 200, "text/plain", "{\"status\":\"UP\"}"));
+        assertThrows(AssertionError.class, () -> OpenApiContract.assertConforms(
+                "GET", "/v1/health", 418, "application/json", "{\"status\":\"UP\"}"));
+    }
+
+    @Test
+    void hookAcceptsAConformingResponse() {
+        OpenApiContract.assertConforms("GET", "/v1/health", 200, "application/json; charset=utf-8", "{\"status\":\"UP\"}");
+    }
+
+    // ---- coverage: one scenario per documented (method, path, status) ----
+
+    private static final String ENROLL = "/v1/offering/enrollments/{learnerId}";
+
+    private record Fixture(WaitlistHttpServer server, HttpClient client, String base) {
+        /** Sends the request and requires the response to conform to the contract and to carry the status. */
+        void expect(int status, String method, String path) throws Exception {
+            exchange(status, method, path, null);
+        }
+
+        /** For a blank or empty learnerId: the request is invalid by the spec itself, so only the response is validated. */
+        void expectInvalidId(int status, String method, String path, String template) throws Exception {
+            exchange(status, method, path, template);
+        }
+
+        private void exchange(int status, String method, String path, String invalidRequestTemplate) throws Exception {
+            HttpRequest req = HttpRequest.newBuilder(URI.create(base + path))
+                    .method(method, HttpRequest.BodyPublishers.noBody()).build();
+            HttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());
+            String type = res.headers().firstValue("Content-Type").orElse(null);
+            if (invalidRequestTemplate == null) {
+                OpenApiContract.assertConforms(method, path, res.statusCode(), type, res.body());
+            } else {
+                OpenApiContract.assertInvalidRequestResponseConforms(method, invalidRequestTemplate, res.statusCode(), type,
+                        res.body());
+            }
+            assertEquals(status, res.statusCode(), method + " " + path);
+        }
+    }
+
+    private static Fixture start(CourseOfferingService service, LearnerRegistry directory) throws Exception {
+        var server = new WaitlistHttpServer(service, directory, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+        server.start();
+        return new Fixture(server, HttpClient.newHttpClient(), "http://127.0.0.1:" + server.port());
+    }
+
+
+    @FunctionalInterface
+    private interface Scenario {
+        void run(Fixture f) throws Exception;
+    }
+
+    private static void run(Scenario scenario, boolean failing) throws Exception {
+        InMemoryLearnerDirectory directory = new InMemoryLearnerDirectory();
+        CourseOfferingService service = new InMemoryCourseOfferingService(
+                new OfferingConfig("CS201", 2, Set.of("CS101")), directory);
+        LearnerRegistry registry = directory;
+        if (failing) {
+            service = throwing(CourseOfferingService.class);
+            registry = throwing(LearnerRegistry.class);
+        }
+        Fixture f = start(service, registry);
+        try {
+            scenario.run(f);
+        } finally {
+            f.server().stop();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T throwing(Class<T> type) {
+        return (T) Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type}, (proxy, method, args) -> {
+            throw new IllegalStateException("injected failure");
+        });
+    }
+
+    private static void learners(Fixture f, String... ids) throws Exception {
+        for (String id : ids) {
+            f.expect(200, "PUT", "/v1/learners/" + id + "?completedCourses=CS101");
+        }
+    }
+
+    private static Map<String, Scenario> scenarios() {
+        Map<String, Scenario> m = new TreeMap<>();
+        m.put("GET /v1/health 200", f -> f.expect(200, "GET", "/v1/health"));
+        m.put("GET /v1/openapi.yaml 200", f -> f.expect(200, "GET", "/v1/openapi.yaml"));
+        m.put("GET /v1/offering 200", f -> f.expect(200, "GET", "/v1/offering"));
+        m.put("PUT /v1/learners/{learnerId} 200", f -> f.expect(200, "PUT", "/v1/learners/a?completedCourses=CS101,MATH100"));
+        m.put("PUT /v1/learners/{learnerId} 400", f -> f.expect(400, "PUT", "/v1/learners/%20x"));
+        m.put("PUT " + ENROLL + " 201", f -> {
+            learners(f, "s1");
+            f.expect(201, "PUT", "/v1/offering/enrollments/s1");
+        });
+        m.put("PUT " + ENROLL + " 202", f -> {
+            learners(f, "s1", "s2", "s3");
+            f.expect(201, "PUT", "/v1/offering/enrollments/s1");
+            f.expect(201, "PUT", "/v1/offering/enrollments/s2");
+            f.expect(202, "PUT", "/v1/offering/enrollments/s3");
+        });
+        m.put("PUT " + ENROLL + " 400", f -> f.expect(400, "PUT", "/v1/offering/enrollments/%20s1%20"));
+        m.put("PUT " + ENROLL + " 404", f -> f.expect(404, "PUT", "/v1/offering/enrollments/ghost"));
+        m.put("PUT " + ENROLL + " 409", f -> {
+            learners(f, "s1");
+            f.expect(201, "PUT", "/v1/offering/enrollments/s1");
+            f.expect(409, "PUT", "/v1/offering/enrollments/s1");
+        });
+        m.put("PUT " + ENROLL + " 422", f -> {
+            f.expect(200, "PUT", "/v1/learners/weak");
+            f.expect(422, "PUT", "/v1/offering/enrollments/weak");
+        });
+        m.put("DELETE " + ENROLL + " 200", f -> {
+            learners(f, "s1");
+            f.expect(201, "PUT", "/v1/offering/enrollments/s1");
+            f.expect(200, "DELETE", "/v1/offering/enrollments/s1");
+        });
+        m.put("DELETE " + ENROLL + " 400", f -> f.expectInvalidId(400, "DELETE", "/v1/offering/enrollments/%20", ENROLL));
+        m.put("DELETE " + ENROLL + " 404", f -> f.expect(404, "DELETE", "/v1/offering/enrollments/never"));
+        return m;
+    }
+
+    /** 500 scenarios (documented, currently not deliverable, see the pin above) run against a service whose every call throws. */
+    private static Map<String, Scenario> failureScenarios() {
+        Map<String, Scenario> m = new TreeMap<>();
+        m.put("PUT " + ENROLL + " 500", f -> f.expect(500, "PUT", "/v1/offering/enrollments/s1"));
+        m.put("DELETE " + ENROLL + " 500", f -> f.expect(500, "DELETE", "/v1/offering/enrollments/s1"));
+        m.put("PUT /v1/learners/{learnerId} 500", f -> f.expect(500, "PUT", "/v1/learners/a"));
+        return m;
+    }
+
+    @Test
+    void everyDocumentedMethodPathStatusHasExactlyOneScenario() throws Exception {
+        Set<String> documented = OpenApiContract.documentedTriples();
+        Set<String> scenarioKeys = new TreeSet<>(scenarios().keySet());
+        scenarioKeys.addAll(failureScenarios().keySet());
+        assertEquals(documented, scenarioKeys,
+                "documented triples without a scenario, or scenarios for undocumented triples");
+
+        // Each scenario's exchanges are validated by Fixture.expect, so an undocumented response fails here.
+        for (var e : scenarios().entrySet()) {
+            run(e.getValue(), false);
+        }
+        // KNOWN GAP (reported with T-05, production code untouched): WaitlistHttpServer.handle closes the exchange
+        // (try-with-resources) before its catch block runs, so the documented 500 is never sent: the client sees the
+        // connection closed with no response. Until that is fixed this pins the gap; when a real 500 arrives this
+        // assertion fails and the pin must be replaced by a plain Fixture.expect(500, ...).
+        for (var e : failureScenarios().entrySet()) {
+            run(f -> assertThrows(java.io.IOException.class, () -> e.getValue().run(f), e.getKey()), true);
+        }
+        assertTrue(documented.size() >= 16, "spec unexpectedly small: " + documented);
+    }
+}
