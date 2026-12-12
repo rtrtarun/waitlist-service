@@ -1,0 +1,117 @@
+# Production-Grade Target Architecture (Java 21 / Spring Boot)
+
+Companion to [architecture.md](architecture.md), which describes what is built and verified today. This document maps the production-grade backend checklist onto the waitlist service: the target design, the current state per item, the gap, and the migration path. Nothing here changes the code; status is stated as of the current repository.
+
+## 1. How to read this document
+- **Current** = verified in the repository (46 tests passing in Docker).
+- **Target** = what the checklist asks for, applied to this domain.
+- **Gap** = what stands between them. "None" means already satisfied.
+- The domain rules (eligibility, FIFO, skip-and-retain, atomic drop+promote) are fixed and carry over unchanged. Only the technology around them changes.
+
+Scope note: the original assessment forbade frameworks and extra infrastructure. The owner has since extended scope to HTTP, PostgreSQL and Docker. Adopting Spring Boot is a further, separate decision; the incremental path in section 8 delivers most checklist value without it.
+
+## 2. Target system view
+```text
+ Client -> API gateway / ingress (TLS, rate limit, authn)
+              |
+              v
+ +--------------------------------------------------------------+
+ | waitlist-service (Spring Boot 3, Java 21, virtual threads)   |
+ |                                                              |
+ |  web      @RestController /api/v1  (records as DTOs, @Valid) |
+ |            @RestControllerAdvice -> RFC 9457 ProblemDetail   |
+ |  service  @Transactional  OfferingService  (domain rules)    |
+ |            LearnerEligibility (reads read-model, cached)     |
+ |  domain   Offering, Registration, policy (pure Java)         |
+ |  data     Spring Data JPA / jOOQ repositories                |
+ |  events   Transactional Outbox -> Kafka (PromotionOccurred)  |
+ |  ops      Actuator liveness/readiness, Micrometer, OTel      |
+ +------------------+-------------------+-----------------------+
+                    |                   |
+          PostgreSQL (Flyway)     Kafka / RabbitMQ (optional)
+          HikariCP                Redis or Caffeine (read cache)
+```
+Layer rule: `web` -> `service` -> `data`; `domain` depends on nothing. Entities never cross the `web` boundary.
+
+## 3. Layer 1: Database and persistence
+| Checklist item | Current | Target | Gap / priority |
+|---|---|---|---|
+| Schema migrations, no `ddl-auto=update` | Single idempotent `schema.sql` run at startup under an advisory lock; no auto-DDL | Flyway versioned migrations (`V1__baseline.sql`, ...), run as a deploy step or on startup with `validate` for Hibernate | Adopt Flyway; baseline = current schema. High |
+| Connection pooling | HikariCP, configurable size, 10 s connection timeout | Add `maxLifetime`, `idleTimeout`, `leakDetectionThreshold`, pool sized from DB connection budget; expose pool metrics | Add leak detection + metrics. Medium |
+| ORM and query optimization | Hand-written JDBC (deliberate: tiny schema, exact locking control) | Spring Data JPA for CRUD; keep native/jOOQ for the promotion scan and `FOR UPDATE`; `FetchType.LAZY`, no N+1 | Optional. The lock-critical queries should stay explicit either way. Low |
+| Transactions at service layer | Explicit unit of work (`inTransaction`): lock offering row, work, commit/rollback | `@Transactional` on service methods; `@Transactional(readOnly = true)` for snapshot; keep a pessimistic lock via `@Lock(PESSIMISTIC_WRITE)` or native `FOR UPDATE` | Semantics already match. Medium |
+| Indexing and auditing | `idx_registrations_queue (offering_id, state, queue_seq)`; PK `(offering_id, learner_id)` | Add `created_at`, `updated_at`, `created_by`; add `registration_events` audit table (who/when/transition) | Add audit columns and event history. Medium |
+
+Domain-specific persistence rules that must survive the migration: one row per learner per offering (primary key), no FK from registrations to learners (a removed learner must stay skippable), `CHECK (state='ENROLLED') = (enrolled_seq IS NOT NULL)`, ordering by `queue_seq`.
+
+## 4. Layer 2: Application and business logic
+| Checklist item | Current | Target | Gap / priority |
+|---|---|---|---|
+| Separation of concerns | `http` adapter, `service`/`persistence` implementations behind `CourseOfferingService` port; HTTP layer holds no policy | `web` / `service` / `data` packages, policy in `domain` | Mostly there; rename and split the Postgres service into service + repository. Medium |
+| DTOs and mapping | Domain results are immutable records, serialized by a small hand-written `Json` class | Request/response records in `web.dto`; MapStruct between domain/entities and DTOs; Jackson serialization | Adopt with the framework. Medium |
+| Resilience | No outbound calls today | Needed once learner eligibility comes from a transcript service: Resilience4j circuit breaker, bounded retries, bulkhead, strict timeouts; never call out while holding the offering lock | Required before integrating any external service. High (conditional) |
+| Caching | None | Cache learner eligibility read-model (Caffeine, or Redis if multi-node); never cache registration state | Only if lookups become remote. Low |
+| Async and eventing | Virtual-thread executor for requests; no events | Transactional Outbox table written in the promotion transaction, relayed to Kafka/RabbitMQ (`PromotionOccurred`, `Dropped`); virtual threads stay enabled (`spring.threads.virtual.enabled=true`) | Add outbox when notifications are needed. Medium |
+
+## 5. Layer 3: API and edge
+| Checklist item | Current | Target | Gap / priority |
+|---|---|---|---|
+| Input validation | Manual: IDs checked in the service before any lock or DB access; records validate in constructors | Bean Validation on request DTOs (`@Valid`, `@NotBlank`, `@Size`, `@Pattern` for no leading/trailing whitespace), with the domain check retained as defense in depth | Add. Medium |
+| Error handling | Domain failures are statuses; unexpected errors give a generic `{"error":{code,message}}` 500, no stack traces | `@RestControllerAdvice` returning RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`, `instance`, plus domain `code`); keep status-in-body for domain outcomes | Adopt Problem Details shape. High |
+| Pagination | **None.** `GET /v1/offering` returns the whole waitlist | `GET /api/v1/offerings/{id}/waitlist?page&size&sort` with an enforced max page size; a counts-only summary endpoint | Real risk for large waitlists. High |
+| Versioning and contracts | `/v1/...`; hand-maintained OpenAPI served at `/v1/openapi.yaml`; contract test keeps it honest | Springdoc generates the spec and Swagger UI from controllers; keep the contract test (compare generated vs committed spec in CI) | Adopt with the framework. Medium |
+| Rate limiting and idempotency | None. Enroll is naturally safe to repeat (409, no duplicate rows) | Rate limit at the gateway (or Bucket4j); accept an `Idempotency-Key` header on `PUT` enroll / `DELETE` drop and replay the stored response for the same key | Add for clients with retries. Medium |
+
+## 6. Layer 4: Security
+| Checklist item | Current | Target | Gap / priority |
+|---|---|---|---|
+| AuthN/AuthZ | **None.** `PUT /v1/learners/{id}` is an open setup endpoint | Spring Security resource server (OAuth2/OIDC JWT). Roles: `LEARNER` (act only on own `learnerId` from the token subject), `REGISTRAR` (drop on behalf, view waitlist), `ADMIN` (learner data); remove the open learner endpoint in favor of an upstream identity/transcript source | Highest-priority gap. Critical |
+| Secrets | Env vars only, never logged, `.env` ignored, Compose requires the password | Secret manager / Kubernetes secrets / Vault injected at runtime; separate DB roles (migration owner vs app user with DML only) | Add least-privilege DB role. Medium |
+| Network and transport | Plain HTTP; no CORS config; parameterized queries everywhere (`PreparedStatement`) | TLS at ingress (or in-app), strict CORS allow-list, security headers, parameterized queries retained | Add TLS and CORS. High |
+
+## 7. Layer 5: Observability and operations
+| Checklist item | Current | Target | Gap / priority |
+|---|---|---|---|
+| Health and metrics | `/v1/health` liveness only | Actuator `/actuator/health/liveness` and `/readiness` (readiness includes DB), Prometheus metrics: enroll/drop counts by status, promotions, skipped-learner count, lock wait time, pool usage | Add readiness + metrics. High |
+| Logging and tracing | `System.Logger` plain text | JSON logs (Logback + Logstash encoder) with `traceId`/`spanId` and `offeringId`/`learnerId` as fields; Micrometer Tracing + OpenTelemetry | Add. Medium |
+| Testing pyramid | JUnit 5; abstract behavioral suite on both implementations; HTTP and contract tests; real PostgreSQL via Compose test profile | Keep unit/behavioral suite; Mockito only at true boundaries; replace the Compose-based DB tests with Testcontainers so CI needs only Docker; add a high-contention concurrency test against PostgreSQL | Swap to Testcontainers. Medium |
+| Containerization | Multi-stage build, JRE-only image, non-root user, `-XX:MaxRAMPercentage=75` | Distroless or Alpine JRE (or Cloud Native Buildpacks), read-only root filesystem, container health probe against readiness, SBOM/image scan in CI | Minor hardening. Low |
+
+## 8. Migration path
+Order is by risk reduction per unit of work. Each step keeps the abstract behavioral suite green on both implementations.
+
+**Incremental path (no framework change)**
+1. Authentication and removal/protection of `PUT /v1/learners` (critical gap).
+2. Pagination on the waitlist, counts-only snapshot.
+3. RFC 9457 error bodies; readiness probe with a DB check; Prometheus-style metrics.
+4. Flyway baseline from the current `schema.sql`; audit columns.
+5. JSON logging with trace ids; Hikari leak detection and pool metrics.
+6. Testcontainers replacing the Compose test database.
+7. Idempotency-Key support; outbox table when notifications are required.
+
+**Spring Boot conversion (optional, after the above or instead of it)**
+1. Create the Spring Boot project (Boot 3.x, Java 21, virtual threads on); move `model` and the eligibility/promotion rules into a framework-free `domain` package.
+2. Implement `OfferingService` with `@Transactional` and a `RegistrationRepository` (JPA or jOOQ) preserving `SELECT ... FOR UPDATE` on the offering row.
+3. Controllers + DTO records + MapStruct; `@RestControllerAdvice`; Springdoc; keep the contract test.
+4. Port the abstract behavioral suite as-is to run against the Spring service via the same `CourseOfferingService` interface (parity proof).
+5. Actuator, Micrometer, Security, Flyway, Testcontainers; retire the hand-written HTTP server and `Json`.
+
+The interface `CourseOfferingService` and the shared behavioral suite are the safety net: any new implementation or framework is accepted only when that suite passes unchanged.
+
+## 9. Package layout after conversion
+```text
+com.assessment.waitlist
+  web/        OfferingController, dto/ (records), ProblemDetailsAdvice, IdempotencyFilter
+  service/    OfferingService (@Transactional), EligibilityService
+  domain/     Offering, Registration, RegistrationState, PromotionPolicy  (no framework imports)
+  data/       RegistrationRepository, OfferingRepository, LearnerReadModelRepository, OutboxRepository
+  events/     OutboxRelay, PromotionOccurredEvent
+  config/     SecurityConfig, DataSourceConfig, OpenApiConfig
+resources/db/migration/   V1__baseline.sql, V2__audit_columns.sql, V3__outbox.sql
+```
+
+## 10. Risks and trade-offs of converting
+- **Lock semantics must not be diluted.** The correctness of atomic drop+promote rests on the offering-row lock. JPA convenience features (optimistic versioning only, lazy flush ordering) can weaken it; keep pessimistic locking and test under contention.
+- **Framework weight vs problem size.** For one offering the current JDK-only service is small and fully verified; Spring adds dependencies, startup time and surface area in exchange for the operational features above.
+- **Assessment fit.** The original brief rewards a focused, proportionate slice. Everything here is beyond it; keep the assessment deliverables (spec, AI log, tests) pointing at the verified core.
+- **Unverified targets.** Section 3-7 "Target" columns are design intent. None of it is implemented or tested yet.

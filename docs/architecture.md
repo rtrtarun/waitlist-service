@@ -44,6 +44,7 @@ Out of scope: course catalog, multiple offerings or terms, payments, identity/au
 | `src/main/resources/openapi/openapi.yaml` | Published HTTP contract (served at `GET /v1/openapi.yaml`) |
 | `src/main/resources/db/schema.sql` | Published database schema |
 | [ai-use-log.md](ai-use-log.md) | AI prompt/use record and verification evidence |
+| [production-architecture.md](production-architecture.md) | Target production-grade architecture (Spring Boot checklist mapped to current state, gaps, migration path) |
 | [../README.md](../README.md) | Run instructions and limitations |
 
 ## 3. Executive Summary
@@ -406,4 +407,5 @@ curl localhost:8080/v1/offering
 ## 23. Change Record
 | Date | Change |
 |---|---|
+| 2026-12-12 | Linked the production-grade target architecture (docs only; no code change) |
 | 2026-12-12 | Initial architecture document covering the in-memory core, HTTP/OpenAPI layer, PostgreSQL layer, and Docker packaging |
