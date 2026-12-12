@@ -171,7 +171,7 @@ public final class WaitlistHttpServer {
     }
 
     /** Percent-decodes a raw URL component; '+' is kept literal (path semantics). */
-    private static String decode(String raw) {
+    static String decode(String raw) {
         return URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8);
     }
 

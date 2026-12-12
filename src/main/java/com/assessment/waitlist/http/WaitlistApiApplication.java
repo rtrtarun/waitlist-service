@@ -11,9 +11,6 @@ import com.assessment.waitlist.service.InMemoryLearnerDirectory;
 import com.zaxxer.hikari.HikariDataSource;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.util.Arrays;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * Entry point. Configuration via environment variables (all optional unless noted):
@@ -28,22 +25,15 @@ public final class WaitlistApiApplication {
     private WaitlistApiApplication() {}
 
     public static void main(String[] args) throws Exception {
-        int port = Integer.parseInt(env("PORT", "8080"));
-        String bind = System.getenv("BIND_ADDRESS");
-        InetAddress address = bind == null || bind.isBlank()
-                ? InetAddress.getLoopbackAddress() : InetAddress.getByName(bind);
-        Set<String> prerequisites = Arrays.stream(env("PREREQUISITES", "").split(","))
-                .map(String::strip).filter(s -> !s.isEmpty()).collect(Collectors.toSet());
-        OfferingConfig config = new OfferingConfig(env("OFFERING_ID", "CS201"),
-                Integer.parseInt(env("CAPACITY", "30")), prerequisites);
+        AppConfig cfg = AppConfig.fromEnv(System.getenv());
+        InetAddress address = cfg.bindAddress();
+        OfferingConfig config = cfg.offering();
 
         LearnerRegistry registry;
         CourseOfferingService service;
         HikariDataSource pool = null;
-        String url = System.getenv("DATABASE_URL");
-        if (url != null && !url.isBlank()) {
-            pool = Database.createPool(url, env("DB_USER", "waitlist"), env("DB_PASSWORD", ""),
-                    Integer.parseInt(env("DB_POOL_SIZE", "10")));
+        if (cfg.databaseUrl().isPresent()) {
+            pool = Database.createPool(cfg.databaseUrl().get(), cfg.dbUser(), cfg.dbPassword(), cfg.dbPoolSize());
             Database.migrate(pool);
             var pgRegistry = new PostgresLearnerDirectory(pool);
             registry = pgRegistry;
@@ -56,7 +46,7 @@ public final class WaitlistApiApplication {
             System.out.println("Store: in-memory (set DATABASE_URL to use PostgreSQL)");
         }
 
-        var server = new WaitlistHttpServer(service, registry, new InetSocketAddress(address, port));
+        var server = new WaitlistHttpServer(service, registry, new InetSocketAddress(address, cfg.port()));
         final HikariDataSource poolToClose = pool;
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             server.stop();
@@ -67,10 +57,5 @@ public final class WaitlistApiApplication {
         server.start();
         System.out.println("Waitlist API listening on http://" + address.getHostAddress() + ":" + server.port()
                 + "  (contract: /v1/openapi.yaml)");
-    }
-
-    private static String env(String name, String fallback) {
-        String v = System.getenv(name);
-        return v == null || v.isBlank() ? fallback : v;
     }
 }
