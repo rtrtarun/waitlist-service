@@ -82,6 +82,23 @@ class AccessPolicyTest {
     }
 
     @Test
+    void missingEnrollmentPermissionNamesWhatWouldAllowTheCall() {
+        Principal none = new Principal("a", Set.of());
+        assertEquals(Permission.ENROLLMENT_SELF, AccessPolicy.missingEnrollmentPermission(none, "a"));
+        assertEquals(Permission.ENROLLMENT_ANY, AccessPolicy.missingEnrollmentPermission(none, "b"));
+        Principal learner = p("Alice", Role.LEARNER);
+        assertEquals(Permission.ENROLLMENT_ANY, AccessPolicy.missingEnrollmentPermission(learner, "alice"));
+        assertEquals(Permission.ENROLLMENT_ANY, AccessPolicy.missingEnrollmentPermission(learner, " Alice"));
+        assertEquals(Permission.ENROLLMENT_ANY, AccessPolicy.missingEnrollmentPermission(learner, ""));
+        assertEquals(Permission.ENROLLMENT_ANY, AccessPolicy.missingEnrollmentPermission(learner, null));
+        // Same exact comparison as canActOnEnrollment: the label is SELF exactly where ownership would hold.
+        for (String target : new String[] {"Alice", "alice", " Alice", "Alice ", "", null}) {
+            assertEquals(AccessPolicy.canActOnEnrollment(learner, target),
+                    AccessPolicy.missingEnrollmentPermission(learner, target) == Permission.ENROLLMENT_SELF);
+        }
+    }
+
+    @Test
     void principalValidatesAndCopies() {
         assertThrows(IllegalArgumentException.class, () -> new Principal(null, Set.of()));
         assertThrows(IllegalArgumentException.class, () -> new Principal("", Set.of()));

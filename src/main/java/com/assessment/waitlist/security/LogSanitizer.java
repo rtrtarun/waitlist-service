@@ -8,7 +8,8 @@ import java.util.Locale;
  * <p>Escapes, so that no value can split a log line, forge another field or hide characters:
  * {@code \r}, {@code \n}, {@code \t} as two-character escapes; every other ISO control character, Unicode line and
  * paragraph separators, format characters (for example bidi overrides and zero-width characters) and unpaired
- * surrogates as {@code \}{@code uXXXX}; the backslash and the double quote as {@code \\} and {@code \"}, so the escaped
+ * surrogates as {@code \}{@code uXXXX} per UTF-16 unit (a supplementary code point becomes two such escapes, so every
+ * escape has exactly four hex digits); the backslash and the double quote as {@code \\} and {@code \"}, so the escaped
  * form is unambiguous and a value can be written between double quotes. The result is cut to at most
  * {@value #MAX_LENGTH} characters (never inside an escape sequence or a surrogate pair) followed by
  * {@value #TRUNCATION_MARKER}.
@@ -65,7 +66,12 @@ public final class LogSanitizer {
                 break;
         }
         if (needsUnicodeEscape(codePoint)) {
-            return String.format(Locale.ROOT, "\\u%04X", codePoint);
+            // One escape per UTF-16 unit, returned as one unit so truncation keeps or drops the pair whole.
+            StringBuilder escaped = new StringBuilder(12);
+            for (char unit : Character.toChars(codePoint)) {
+                escaped.append(String.format(Locale.ROOT, "\\u%04X", (int) unit));
+            }
+            return escaped.toString();
         }
         return new String(Character.toChars(codePoint));
     }

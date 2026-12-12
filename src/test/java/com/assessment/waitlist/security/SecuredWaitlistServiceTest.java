@@ -17,6 +17,7 @@ import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.service.InMemoryCourseOfferingService;
 import com.assessment.waitlist.service.InMemoryLearnerDirectory;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -272,6 +273,8 @@ class SecuredWaitlistServiceTest {
         assertThrows(IllegalArgumentException.class, () -> secured.putLearner(ADMIN, "new", null));
         assertEquals(Optional.empty(), directory.findLearner("new"));
         assertEquals(2, records.size(), "one decision line per call");
+        assertEquals(Level.INFO, records.get(0).getLevel(), "invalid input logs at INFO");
+        assertEquals(Level.INFO, records.get(1).getLevel());
         assertEquals("access decision subject=\"x\" operation=PUT_LEARNER target=\" new \" outcome=INVALID_REQUEST",
                 message(0));
     }
@@ -281,7 +284,8 @@ class SecuredWaitlistServiceTest {
     @Test
     void lookAlikeVariantsOfOwnIdAreSomeoneElse() {
         seedEnrolledAndWaitlisted();
-        List<String> variants = List.of(" a", "a ", "A", "a​", "а", "a\n", "a\u0000");
+        // Zero-width space after a; Cyrillic small a (U+0430); trailing newline; trailing NUL.
+        List<String> variants = List.of(" a", "a ", "A", "a\u200B", "\u0430", "a\n", "a\u0000");
         for (String variant : variants) {
             records.clear();
             assertDeniedAndUnchanged(Permission.ENROLLMENT_ANY, () -> secured.enroll(LEARNER_A, variant));
@@ -346,31 +350,56 @@ class SecuredWaitlistServiceTest {
         assertTrue(message(0).contains("target=\"" + "z".repeat(128) + LogSanitizer.TRUNCATION_MARKER + "\""));
     }
 
+    /** Asserts the last call wrote exactly one ERROR line at WARNING without the throwable's message. */
+    private void assertOneErrorLine(String expected) {
+        assertEquals(1, records.size(), "exactly one decision line");
+        assertEquals(Level.WARNING, records.get(0).getLevel(), "failures log at WARNING whatever the operation");
+        assertEquals(expected, message(0));
+        assertFalse(message(0).contains("store down"));
+        records.clear();
+    }
+
     @Test
-    void delegateFailureIsLoggedOnceWithoutItsMessageAndRethrown() {
+    void runtimeFailureOnEveryOperationIsLoggedOnceWithoutItsMessageAndRethrown() {
         IllegalStateException boom = new IllegalStateException("store down for id a\nb");
-        CourseOfferingService failing = new CourseOfferingService() {
-            @Override
-            public EnrollResult enroll(String learnerId) {
-                throw boom;
-            }
-
-            @Override
-            public DropResult drop(String learnerId) {
-                throw boom;
-            }
-
-            @Override
-            public OfferingSnapshot getSnapshot() {
-                throw boom;
-            }
-        };
-        SecuredWaitlistService s = new SecuredWaitlistService(failing, registry);
+        SecuredWaitlistService s = new SecuredWaitlistService(new FailingOffering(boom), new FailingRegistry(boom));
         assertSame(boom, assertThrows(IllegalStateException.class, () -> s.enroll(ADMIN, "a\nb")));
-        assertSame(boom, assertThrows(IllegalStateException.class, () -> s.snapshot(ADMIN)));
-        assertEquals(2, records.size());
-        assertEquals("access decision subject=\"x\" operation=ENROLL target=\"a\\nb\" outcome=ERROR", message(0));
-        assertFalse(message(1).contains("store down"));
+        assertOneErrorLine("access decision subject=\"x\" operation=ENROLL target=\"a\\nb\" outcome=ERROR");
+        assertSame(boom, assertThrows(IllegalStateException.class, () -> s.drop(LEARNER_A, "a")));
+        assertOneErrorLine("access decision subject=\"a\" operation=DROP target=\"a\" outcome=ERROR");
+        assertSame(boom, assertThrows(IllegalStateException.class, () -> s.snapshot(REGISTRAR)));
+        assertOneErrorLine("access decision subject=\"r\" operation=SNAPSHOT target=- outcome=ERROR");
+        assertSame(boom, assertThrows(IllegalStateException.class, () -> s.putLearner(ADMIN, "n", Set.of())));
+        assertOneErrorLine("access decision subject=\"x\" operation=PUT_LEARNER target=\"n\" outcome=ERROR");
+    }
+
+    @Test
+    void errorFromTheDelegateIsLoggedOnceAndRethrownUnchanged() {
+        Error boom = new Error("store down");
+        SecuredWaitlistService s = new SecuredWaitlistService(new FailingOffering(boom), new FailingRegistry(boom));
+        assertSame(boom, assertThrows(Error.class, () -> s.enroll(LEARNER_A, "a")));
+        assertOneErrorLine("access decision subject=\"a\" operation=ENROLL target=\"a\" outcome=ERROR");
+        assertSame(boom, assertThrows(Error.class, () -> s.drop(REGISTRAR, "b")));
+        assertOneErrorLine("access decision subject=\"r\" operation=DROP target=\"b\" outcome=ERROR");
+        assertSame(boom, assertThrows(Error.class, () -> s.snapshot(ADMIN)));
+        assertOneErrorLine("access decision subject=\"x\" operation=SNAPSHOT target=- outcome=ERROR");
+        assertSame(boom, assertThrows(Error.class, () -> s.putLearner(ADMIN, "n", Set.of())));
+        assertOneErrorLine("access decision subject=\"x\" operation=PUT_LEARNER target=\"n\" outcome=ERROR");
+    }
+
+    @Test
+    void undeclaredCheckedExceptionIsLoggedOnceAndRethrownUnchanged() {
+        IOException boom = new IOException("store down");
+        SecuredWaitlistService s = new SecuredWaitlistService(new FailingOffering(boom), registry);
+        assertSame(boom, assertThrows(IOException.class, () -> s.drop(ADMIN, "a")));
+        assertOneErrorLine("access decision subject=\"x\" operation=DROP target=\"a\" outcome=ERROR");
+    }
+
+    @Test
+    void nullDomainResultStillWritesOneLine() {
+        SecuredWaitlistService s = new SecuredWaitlistService(new FailingOffering(null), registry);
+        assertThrows(NullPointerException.class, () -> s.drop(ADMIN, "a"));
+        assertOneErrorLine("access decision subject=\"x\" operation=DROP target=\"a\" outcome=ERROR");
     }
 
     @Test
@@ -386,6 +415,74 @@ class SecuredWaitlistServiceTest {
     void constructorRejectsNullDelegates() {
         assertThrows(NullPointerException.class, () -> new SecuredWaitlistService(null, registry));
         assertThrows(NullPointerException.class, () -> new SecuredWaitlistService(offering, null));
+    }
+
+    // ---------------------------------------------------------------- failing delegates
+
+    /** Throws any Throwable, including a checked one, without declaring it (as a misbehaving delegate could). */
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> RuntimeException sneakyThrow(Throwable t) throws E {
+        throw (E) t;
+    }
+
+    /** Throws the given throwable from every method; with null, returns null results instead. */
+    private static final class FailingOffering implements CourseOfferingService {
+        private final Throwable failure;
+
+        FailingOffering(Throwable failure) {
+            this.failure = failure;
+        }
+
+        private <T> T fail() {
+            if (failure == null) {
+                return null;
+            }
+            throw SecuredWaitlistServiceTest.<RuntimeException>sneakyThrow(failure);
+        }
+
+        @Override
+        public EnrollResult enroll(String learnerId) {
+            return fail();
+        }
+
+        @Override
+        public DropResult drop(String learnerId) {
+            return fail();
+        }
+
+        @Override
+        public OfferingSnapshot getSnapshot() {
+            return fail();
+        }
+    }
+
+    /** Throws the given throwable from registerLearner; the other methods are not used by the secured service. */
+    private static final class FailingRegistry implements LearnerRegistry {
+        private final Throwable failure;
+
+        FailingRegistry(Throwable failure) {
+            this.failure = failure;
+        }
+
+        @Override
+        public Learner registerLearner(String learnerId, Set<String> completedCourses) {
+            throw SecuredWaitlistServiceTest.<RuntimeException>sneakyThrow(failure);
+        }
+
+        @Override
+        public Learner updateCompletedCourses(String learnerId, Set<String> completedCourses) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean removeLearner(String learnerId) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Optional<Learner> findLearner(String learnerId) {
+            throw new UnsupportedOperationException();
+        }
     }
 
     // ---------------------------------------------------------------- counting decorators over the in-memory store

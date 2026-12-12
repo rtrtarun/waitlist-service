@@ -18,10 +18,11 @@ import java.util.function.Supplier;
  * any domain call, so it changes nothing. Protocol-neutral: any adapter calls these methods with the authenticated
  * {@link Principal}.
  *
- * <p>Each call writes exactly one decision line (security-design 8) with the fields {@code subject},
+ * <p>Each call writes exactly one decision line (security-design 8), on every path, with the fields {@code subject},
  * {@code operation}, {@code target} and {@code outcome} ({@code DENIED} plus the missing {@code permission}, or the
  * domain result). Caller-controlled values pass through {@link LogSanitizer}. Denials and mutations log at INFO,
- * successful reads at DEBUG.
+ * successful reads at DEBUG; a failed delegate logs at INFO ({@code INVALID_REQUEST}) or WARNING ({@code ERROR})
+ * whatever the operation.
  *
  * <p>Stateless apart from its two final delegates, so it is thread-safe whenever they are. The policy check reads only
  * the immutable principal and the target id, never mutable state, so nothing it checked can change before the
@@ -60,7 +61,8 @@ public final class SecuredWaitlistService {
         requirePrincipal(principal);
         String target = LogSanitizer.quote(learnerId);
         if (!AccessPolicy.canActOnEnrollment(principal, learnerId)) {
-            throw deny(principal, Operation.ENROLL, target, missingEnrollmentPermission(principal, learnerId));
+            throw deny(principal, Operation.ENROLL, target,
+                    AccessPolicy.missingEnrollmentPermission(principal, learnerId));
         }
         return run(principal, Operation.ENROLL, target, Level.INFO,
                 () -> offering.enroll(learnerId), r -> r.status().name());
@@ -71,7 +73,8 @@ public final class SecuredWaitlistService {
         requirePrincipal(principal);
         String target = LogSanitizer.quote(learnerId);
         if (!AccessPolicy.canActOnEnrollment(principal, learnerId)) {
-            throw deny(principal, Operation.DROP, target, missingEnrollmentPermission(principal, learnerId));
+            throw deny(principal, Operation.DROP, target,
+                    AccessPolicy.missingEnrollmentPermission(principal, learnerId));
         }
         return run(principal, Operation.DROP, target, Level.INFO,
                 () -> offering.drop(learnerId), r -> r.status().name());
@@ -95,14 +98,6 @@ public final class SecuredWaitlistService {
         Objects.requireNonNull(principal, "principal must not be null");
     }
 
-    /**
-     * Log label only (AccessPolicy already made the decision): the permission that would have allowed the call.
-     * Acting on one's own id needs ENROLLMENT_SELF; acting on any other id, or a null id, needs ENROLLMENT_ANY.
-     */
-    private static Permission missingEnrollmentPermission(Principal principal, String learnerId) {
-        return principal.subject().equals(learnerId) ? Permission.ENROLLMENT_SELF : Permission.ENROLLMENT_ANY;
-    }
-
     private static AccessDeniedException deny(Principal principal, Operation operation, String target,
                                               Permission missing) {
         log(Level.INFO, principal, operation, target, "DENIED permission=" + missing.name());
@@ -110,23 +105,27 @@ public final class SecuredWaitlistService {
     }
 
     /**
-     * Runs the allowed delegate and writes the single decision line. If the delegate throws, the line still gets
-     * written once ({@code INVALID_REQUEST} for an IllegalArgumentException, {@code ERROR} otherwise) and the exception
-     * is rethrown unchanged. Its message is never logged: it may carry an unsanitized id.
+     * Runs the allowed delegate and writes exactly one decision line on every path. Success logs the domain outcome at
+     * {@code successLevel}. If anything throws (the delegate, or labelling its result), the line is still written once,
+     * whatever the operation: {@code INVALID_REQUEST} at INFO for an IllegalArgumentException, {@code ERROR} at
+     * WARNING for any other Throwable (including an Error or an undeclared checked exception). The throwable is
+     * rethrown unchanged; its message is never logged, as it may carry an unsanitized id.
      */
-    private static <T> T run(Principal principal, Operation operation, String target, Level level,
+    private static <T> T run(Principal principal, Operation operation, String target, Level successLevel,
                              Supplier<T> delegate, Function<T, String> outcome) {
         T result;
+        String label;
         try {
             result = delegate.get();
+            label = outcome.apply(result);
         } catch (IllegalArgumentException e) {
-            log(level, principal, operation, target, "INVALID_REQUEST");
+            log(Level.INFO, principal, operation, target, "INVALID_REQUEST");
             throw e;
-        } catch (RuntimeException e) {
-            log(level, principal, operation, target, "ERROR");
-            throw e;
+        } catch (Throwable t) {
+            log(Level.WARNING, principal, operation, target, "ERROR");
+            throw t; // precise rethrow: unchanged, no wrapping
         }
-        log(level, principal, operation, target, outcome.apply(result));
+        log(successLevel, principal, operation, target, label);
         return result;
     }
 

@@ -3,7 +3,7 @@ package com.assessment.waitlist.security;
 import java.util.Objects;
 
 /**
- * The caller is authenticated but not allowed to perform the operation (security-design 5.5 step 6, 6).
+ * The caller is authenticated but not allowed to perform the operation (security-design 5.5 step 6, section 6).
  * Unchecked. Carries the missing permission for logs only; the message never contains the subject or the
  * target, so it is safe to log as is and is never sent to a client.
  */

@@ -63,6 +63,24 @@ class LogSanitizerTest {
     }
 
     @Test
+    void escapesSupplementaryFormatCharactersPerUtf16Unit() {
+        // U+E0041 TAG LATIN CAPITAL LETTER A (invisible, format) is the UTF-16 pair DB40 DC41.
+        assertEquals("a\\uDB40\\uDC41b", LogSanitizer.sanitize("a" + ch(0xE0041) + "b"));
+        // Not the ambiguous five-digit form, which would read as U+E004 followed by "1".
+        assertFalse(LogSanitizer.sanitize(ch(0xE0041)).contains("\\uE0041"));
+        assertEquals("\\uDB40\\uDC01", LogSanitizer.sanitize(ch(0xE0001)), "LANGUAGE TAG");
+    }
+
+    @Test
+    void truncationNeverSplitsTheEscapedPairOfASupplementaryCodePoint() {
+        String tag = ch(0xE0041);
+        // 116 + 12 = 128 fits exactly.
+        assertEquals("x".repeat(116) + "\\uDB40\\uDC41", LogSanitizer.sanitize("x".repeat(116) + tag));
+        // 117 + 12 = 129: the whole twelve-character escape is dropped, not half of it.
+        assertEquals("x".repeat(117) + MARKER, LogSanitizer.sanitize("x".repeat(117) + tag));
+    }
+
+    @Test
     void escapesBackslashAndQuoteSoTheEscapedFormIsUnambiguous() {
         assertEquals("a\\\\b", LogSanitizer.sanitize("a\\b"));
         assertEquals("a\\\"b", LogSanitizer.sanitize("a\"b"));
