@@ -45,3 +45,10 @@ Not yet performed; to run after tests are green: `/code-review high`, `/simplify
 - **Decision:** Edited. Did not hide the scope departures; stated the grading risk plainly and left accepting it to the owner. Flagged two gaps against the PDF: prompts recorded only as summaries (SUB-02), and the referenced rubric file that was never supplied.
 - **Files:** docs/submission.md, docs/implementation/README.md, CLAUDE.md, docs/ai-use-log.md.
 - **Verification:** Each acceptance criterion was matched to an existing test name in the repository. Documentation only; no code changed.
+
+## Entry 7: S1-01 security model (Role, Permission, Principal, AccessPolicy)
+- **Prompt (summary):** Implement task S1-01: the four security types exactly as security-design 5.2, 5.3 and 6, pin nimbus-jose-jwt 9.40, write the AccessPolicy unit tests from section 10.
+- **AI response summary:** Added `Role` (with lenient `parse`), `Permission`, `Principal` (validated, defensive copy), and `AccessPolicy` (single grant table, permission union, exact case-sensitive ownership check, null target denied). 9 unit tests cover each role, multi-role union, no roles, exact ownership (case, leading/trailing space), principal validation and role parsing. Dependency added to pom.xml but unused until S1-02.
+- **Decision:** Accepted. Implementation details chosen where the design is silent are recorded in implementation README section 8 (lenient parse meaning, subject validation).
+- **Files:** pom.xml, src/main/java/com/assessment/waitlist/security/{Role,Permission,Principal,AccessPolicy}.java, src/test/java/com/assessment/waitlist/security/AccessPolicyTest.java, docs/implementation/README.md, docs/ai-use-log.md.
+- **Verification (executed):** `docker compose --profile test run --rm tests` -> AccessPolicyTest 9, WaitlistHttpApiTest 5, PostgresCourseOfferingServiceTest 20, InMemoryCourseOfferingServiceTest 21; total Tests run: 55, Failures: 0, Errors: 0, Skipped: 0, BUILD SUCCESS. `docker compose build api` succeeded.

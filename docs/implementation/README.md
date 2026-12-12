@@ -111,3 +111,6 @@ For a Careful task, add: "Explain how the code behaves when two requests (or two
 
 ## 8. Departures
 Record here any place where the implementation intentionally differs from a design document, with the reason and the task ID. Empty so far.
+
+- S1-01, dependency (rule 9): `com.nimbusds:nimbus-jose-jwt` 9.40, pinned; chosen by security-design section 4 for JWT signature verification and JWKS handling. Unused until S1-02.
+- S1-01, detail: `Role.parse` is "lenient" as trim plus case-insensitive match, returning `Optional.empty()` for unknown, blank or null. `Principal` rejects a null or blank subject and null roles, never trims the subject. `AccessPolicy.canActOnEnrollment` returns false for a null target id.
