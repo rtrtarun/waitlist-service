@@ -12,3 +12,8 @@ description: Implement or change the course waitlist Java service using strict r
 5. After each criterion, assert invariants in a helper: enrolled<=capacity, no learner in both lists or twice, waitlist order preserved.
 6. Required tests: capacity available, full->waitlist, duplicate enroll/join, FIFO promotion, prerequisite failure, ineligible-at-front skipped+retained, invalid drop, repeated drop, invalid input, concurrency (N threads, M seats -> exactly M enrolled, rest waitlisted, no duplicates).
 7. Review any AI-generated code line by line before keeping it; then record it via the ai-use-log skill.
+
+## Enriched workflow
+- Work spec-first: docs/design-spec.md section 10 maps each acceptance criterion to tests. Add a test there before adding behavior; keep the table in sync.
+- Show Red before Green when tooling is available (record the failing run in the AI log); if tooling is missing, say so instead of claiming it.
+- Cover live eligibility changes via InMemoryLearnerDirectory.updateCompletedCourses/removeLearner, including re-qualification ahead of later joiners.

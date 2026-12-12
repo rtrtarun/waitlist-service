@@ -1,0 +1,147 @@
+# Design Specification: Course Offering Waitlist Service
+
+Stack: Java 21, Maven, JUnit 5. No runtime dependencies. Scope: one course offering, in-memory store.
+Companion docs: `04-architecture-contract.md` (fixed contract), `ai-use-log.md`, `README.md`.
+
+## 1. Scope and boundaries
+
+| Dimension | Implemented now | Out of scope (production evolution, see section 9) |
+|---|---|---|
+| Domain | One offering (`CourseOfferingService`), read-only `LearnerDirectory` | Multi-offering registry, terms, catalog, prerequisite graphs |
+| Persistence | In-memory (`LinkedHashSet`, `ConcurrentHashMap`) | Relational DB, audit log |
+| Concurrency | Single JVM, one `ReentrantLock` per offering | Row locks / partitioned ownership |
+| Eligibility | Fixed policy: reject on join, skip-and-retain on promotion | Configurable rules, external transcript service |
+| Interface | Java API + thin demo CLI | REST/gRPC, async notifications |
+
+## 2. Key assumptions and policy (stated as the task requires)
+
+1. **Prerequisite rule:** a learner is eligible iff they have completed **all** offering prerequisites (`prerequisites subset of completedCourses`). An empty prerequisite set means everyone is eligible.
+2. **Live evaluation:** eligibility is read from `LearnerDirectory` at `enroll` time and again at promotion time, so a transcript change while waiting is honored.
+3. **Ineligible learner requests enrollment:** rejected with `PREREQUISITE_NOT_MET` and the missing set; never enrolled and never waitlisted, whether seats are open or not.
+4. **Ineligible learner reaches the front of the queue (eligibility lost while waiting):** **skipped and retained**. They keep their exact FIFO position; the next eligible learner is promoted; they are reconsidered at every later promotion and win it if they have regained eligibility (ahead of anyone who joined after them). The queue is never blocked and nobody is silently removed.
+5. **Waitlisted learner drops:** `REMOVED_FROM_WAITLIST`; no seat opened so no promotion. Re-enrolling joins the **tail**.
+6. **Learner removed from the directory while waitlisted:** treated as ineligible (skip-and-retain); no exception.
+7. **Identifiers:** non-null, non-blank, and equal to their own `strip()`. Invalid IDs return `INVALID_REQUEST` (no throw), which also prevents `"s1"` vs `" s1 "` silent duplicates.
+8. **Failure signalling:** expected domain outcomes are status codes in result records. `IllegalArgumentException` is thrown only for invalid `OfferingConfig` / `Learner` construction or updating an unregistered learner in the in-memory directory (setup errors).
+
+## 3. High-level design
+
+```text
+Callers (tests / demo CLI)  enroll | drop | getSnapshot
+            |  depends on interface only
+            v
+<<interface>> CourseOfferingService (api)
+            ^ implements
+InMemoryCourseOfferingService (service)
+   ReentrantLock (one per offering)
+   enrolled : SequencedSet<String>   (LinkedHashSet)  invariant: size <= capacity
+   waitlist : SequencedSet<String>   (LinkedHashSet)  invariant: strict FIFO
+   atomic drop + promotion of earliest live-eligible waitlisted learner
+            |  live prerequisite lookup
+            v
+<<interface>> LearnerDirectory (api)
+            ^ implements
+InMemoryLearnerDirectory (service)  ConcurrentHashMap<String, Learner>
+```
+
+Boundary rule: capacity checks, eligibility, FIFO ordering, promotion and locking live only in `InMemoryCourseOfferingService`. Callers see immutable records and never the internal collections.
+
+### Request flows
+
+**enroll(learnerId)**: validate ID (outside the lock, touches no state) -> lock -> already enrolled? -> already waitlisted (return original 1-based position)? -> directory lookup (`LEARNER_NOT_FOUND`) -> missing prerequisites (`PREREQUISITE_NOT_MET`) -> `ENROLLED` if `size < capacity` -> otherwise append to tail, `WAITLISTED` with position = waitlist size.
+
+**drop(learnerId)**: validate ID -> lock -> if enrolled: remove, then scan waitlist head to tail with an `Iterator`; first live-eligible learner is unlinked with `it.remove()` and added to `enrolled`; ineligible learners seen first are recorded in `skippedLearnerIds` and left in place; result `DROPPED` (promoted id empty if none eligible, seat stays open) -> else if waitlisted: `REMOVED_FROM_WAITLIST` -> else `NOT_ENROLLED` with no change.
+
+**getSnapshot()**: lock -> copy both sets into lists -> `availableSeats = capacity - enrolled.size()`.
+
+## 4. Low-level design
+
+### 4.1 Types
+
+| Type | Purpose |
+|---|---|
+| `EnrollStatus` | ENROLLED, WAITLISTED, ALREADY_ENROLLED, ALREADY_WAITLISTED, PREREQUISITE_NOT_MET, LEARNER_NOT_FOUND, INVALID_REQUEST |
+| `DropStatus` | DROPPED, REMOVED_FROM_WAITLIST, NOT_ENROLLED, INVALID_REQUEST |
+| `Learner` (record) | id + immutable `completedCourses` (`Set.copyOf`), validated in compact constructor |
+| `OfferingConfig` (record) | id, capacity >= 1, immutable prerequisites, validated |
+| `EnrollResult` / `DropResult` (records) | status, learner id, waitlist position / promoted + skipped ids, human-readable reason |
+| `OfferingSnapshot` (record) | id, capacity, enrolled ids, waitlist ids, available seats (immutable lists) |
+
+### 4.2 Per-learner state machine
+
+```text
+NOT_PRESENT --enroll (eligible, seat free)--> ENROLLED
+NOT_PRESENT --enroll (eligible, full)-------> WAITLISTED
+WAITLISTED  --promoted on another's drop----> ENROLLED   (only if live-eligible)
+WAITLISTED  --drop-------------------------> NOT_PRESENT (REMOVED_FROM_WAITLIST)
+ENROLLED    --drop-------------------------> NOT_PRESENT (may promote someone)
+any state   --repeat enroll / invalid / unknown--> unchanged state, status code
+```
+
+### 4.3 Data structures
+
+- `SequencedSet<String>` backed by `LinkedHashSet`: uniqueness, O(1) contains/add/remove, stable insertion order, and `Iterator.remove()` for removal mid-queue without index shifting. A plain `Queue` was rejected because it cannot skip-and-retain.
+- **Java 21 caution (JEP 431):** on `LinkedHashSet`, `addFirst`/`addLast` on an element already present *moves* it. The service therefore always runs duplicate checks first and uses plain `add`, which never repositions.
+- `ConcurrentHashMap<String, Learner>` with immutable `Learner` values: lock-free reads, and since the directory never calls into the offering service, no lock-ordering deadlock is possible.
+
+### 4.4 Complexity (C capacity, W waitlist size, P prerequisites, S skipped)
+
+| Operation | Time | Notes |
+|---|---|---|
+| enroll (enrolled / waitlisted / rejected) | O(P) | hash lookups O(1), subset check O(P) |
+| enroll (already waitlisted) | O(W) | linear scan for 1-based position |
+| drop enrolled | O((S+1) * P), worst O(W * P) | worst case only when everyone waiting is ineligible |
+| drop waitlisted | O(1) | |
+| drop absent / invalid | O(1) | no mutation |
+| getSnapshot | O(C + W) | defensive copy |
+
+### 4.5 Invariants (asserted in tests)
+
+1. `0 <= enrolled.size() <= capacity`.
+2. `enrolled` and `waitlist` are disjoint, with no duplicates in either.
+3. FIFO: if A joined before B, A stays ahead of B across all operations, including skips.
+4. Atomic drop + promotion: no caller observes a free seat while a live-eligible learner waits. Caveat: a skipped learner who regains eligibility is only considered at the next drop (section 8).
+5. Failure atomicity: every non-success status (`INVALID_REQUEST`, `LEARNER_NOT_FOUND`, `PREREQUISITE_NOT_MET`, `ALREADY_*`, `NOT_ENROLLED`) performs zero mutation.
+
+## 5. Concurrency approach
+
+- One `ReentrantLock` per `InMemoryCourseOfferingService`, each public operation using `lock(); try { ... } finally { unlock(); }`. This makes every check-then-act (capacity check + insert, remove + promote) atomic.
+- `ReentrantLock` over `synchronized`: explicit scope, `tryLock`/interruptible options for future load shedding, and no virtual-thread carrier pinning on Java 21-23 if blocking work is ever added (fixed in Java 24, JEP 491). Non-fair (default) for throughput; FIFO fairness is an application-level property of the waitlist, not of thread scheduling.
+- Nothing slow or external runs inside the lock; the directory lookup is an in-memory map read.
+- Per-offering locks mean no contention across offerings if many services exist in one JVM.
+- Rejected alternatives: lock-free/CAS (compound invariants make it error-prone), separate locks per set (drop + promote not atomic), `ReadWriteLock` (snapshot reads are cheap and rare; extra complexity for no gain).
+
+## 6. Patterns applied and omitted
+
+Applied: result objects (domain outcomes are not exceptions); dependency inversion via `LearnerDirectory` (makes live eligibility changes testable and swappable); immutable records and defensive copies; fail-fast compact-constructor validation; explicit critical-section guard.
+Omitted on purpose: strategy/policy engine (forbidden by the task), observer/event bus (promotion is visible in `DropResult`), singleton (breaks parallel tests), read-write lock.
+
+## 7. Memory and resources
+
+State is proportional to current learners only: two linked hash sets of ids plus the directory map. Removing a learner unlinks their entry immediately; there is no history or tombstones. Rough order of magnitude is a few hundred bytes per learner across the structures (not measured; treat as an estimate, so tens of thousands of learners fit in a small heap). `getSnapshot()` allocates O(C + W) on demand; hot polling of huge offerings should use a counts-only method in a production API. An optional `maxWaitlistSize` would be a backpressure option in production; it is not implemented because the task does not ask for it.
+
+## 8. Limitations and follow-up risks
+
+1. **Passive re-qualification:** if a skipped learner regains eligibility while a seat is open, nothing promotes them until the next drop. Production would sweep waitlists on a `TranscriptUpdated` event.
+2. **Position lookup is O(W)** for `ALREADY_WAITLISTED`; fine in memory, would need an indexed structure at scale.
+3. **Volatile state:** lost on restart; accepted by the no-database scope.
+4. **Immutable capacity:** raising capacity (which must promote several learners atomically) is not supported.
+5. **Linear promotion scan** if many head-of-queue learners are ineligible.
+6. **Directory vs service race:** a learner's eligibility can change between the directory read and the seat assignment; accepted because both happen within the same lock acquisition and eligibility is a point-in-time check.
+7. **Verification status:** see the AI log; tests must be executed with `mvn test` on JDK 21 before submission.
+
+## 9. Evolution to a multi-node system (informational, not implemented)
+
+Interfaces stay the same. Persist `offerings`, `enrollments` (unique on offering+learner) and `waitlist` (monotonic sequence per offering, indexed for FIFO). Replace the in-memory lock with a transaction that locks the offering row (`SELECT ... FOR UPDATE`), giving identical per-offering serialization across nodes. Avoid calling external services while holding the row lock: keep a locally replicated read model of completed courses fed by events. For flash-crowd hot offerings, route by offering id to a single writer partition. Write promotion notifications to an outbox table in the same transaction for at-least-once delivery.
+
+## 10. Test traceability
+
+| Acceptance criterion | Tests in `CourseOfferingServiceTest` |
+|---|---|
+| 1 Enroll with capacity and prerequisites | `eligibleLearnerEnrollsWhenSeatsAvailable` |
+| 2 Full -> waitlist once, no duplicates | `learnersBeyondCapacityAreWaitlistedWithPositions`, `duplicateEnrollmentsCreateNoDuplicateRecords` |
+| 3 Drop promotes earliest eligible | `dropPromotesEarliestWaitlistedLearner`, `dropWithEmptyWaitlistOpensSeat` |
+| 4 Ineligible not enrolled/promoted, policy consistent | `ineligibleLearnerIsRejectedWhenSeatsOpenOrFull`, `ineligibleLearnerAtFront...`, `whenEveryWaitlistedLearnerIsIneligible...`, `removedLearnerOnWaitlistIsSkipped` |
+| 5 Invalid requests and repeated drops are clean | `invalidIdsReturnInvalidRequest...`, `unknownAndRepeatedDrops...`, `droppingWaitlistedLearner...` |
+| 6 Concurrency | `concurrentEnrollsRespectCapacity`, `concurrentEnrollAndDrop...` (start-latch contention) |
+| Model validation | `invalidConfigIsRejected`, `invalidLearnerIsRejected`, `directoryDefensivelyCopiesCompletedCourses`, `updatingUnregisteredLearnerThrows`, `snapshotIsImmutable` |

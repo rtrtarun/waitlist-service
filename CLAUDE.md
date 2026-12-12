@@ -11,7 +11,7 @@ Task: see docs/01-problem-statement.md. Guide: docs/02-understanding-guide.md.
 - Policy (fixed, do not make configurable): prerequisites = learner completed all required courses; ineligible learner is rejected on join, and SKIPPED-but-RETAINED (keeps position) at promotion.
 - Waitlist drop: a waitlisted learner who drops gets `REMOVED_FROM_WAITLIST`; no promotion. Re-enroll goes to the tail.
 - Live eligibility: prerequisites are evaluated live via `LearnerDirectory` on both `enroll` and promotion.
-- Full contract: docs/04-architecture-contract.md.
+- Full contract: docs/04-architecture-contract.md. Full design: docs/design-spec.md (code and spec must agree).
 - Operations return a result object with a clear status code; never throw for normal business failures; failed ops leave state unchanged.
 - Invariants: enrolled <= capacity; learner appears once across enrolled+waitlist; FIFO; drop+promote atomic.
 - Test first (red-green-refactor). Run: `mvn test`.

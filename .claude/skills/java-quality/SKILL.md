@@ -21,3 +21,10 @@ Check each item and note findings in docs/ai-use-log.md:
 - Mutate the code (e.g. remove the lock, change FIFO) and confirm a test fails.
 **AI-output review**
 - Treat suggestions as untrusted: read every line, run `mvn test`, then run `/code-review high`.
+
+## Enriched checks
+- No addFirst/addLast on sequenced sets for existing members; promotion uses Iterator.remove, never waitlist.remove inside for-each.
+- Validate ID before using it as a collection key; null must never reach contains/remove.
+- Tests assert invariants after every concurrent step and use a ready/start latch so threads truly contend.
+- Spec-to-code audit: every statement in docs/design-spec.md (statuses, complexity, test names) must match the code; fix whichever is wrong.
+- Verification honesty: never mark verification done unless `mvn test` output was actually seen; paste the pass/fail summary into docs/ai-use-log.md.
