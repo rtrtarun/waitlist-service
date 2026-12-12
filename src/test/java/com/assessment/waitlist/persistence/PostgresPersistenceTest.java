@@ -26,8 +26,12 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -51,6 +55,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.function.Executable;
+import org.postgresql.util.PSQLException;
 
 /**
  * PostgreSQL-specific integration tests (test-strategy 6.3): restart persistence, definition drift, migration,
@@ -73,6 +78,15 @@ class PostgresPersistenceTest {
     private static final Set<String> SCHEMA_OBJECTS = Set.of("offerings", "offerings_pkey", "learners",
             "learners_pkey", "registrations", "registrations_pkey", "registration_seq", "idx_registrations_queue");
     private static final int ROUNDS_OF_CONCURRENT_MIGRATION = 10;
+    private static final int BURST_ROUNDS = 5;
+    /**
+     * Connections per instance in the two-instance bursts. Budget: testdb keeps PostgreSQL's default
+     * max_connections = 100, and this class holds at most 2 (admin) + 2 x 12 (the two instances) = 26 at once;
+     * other pools (migration rounds: 4, closed each round) are closed before the next test. Twelve warm connections
+     * per instance let up to 24 transactions queue on the offering row lock at once. A worker that finds its pool
+     * busy waits for a connection (bounded by the 10 s pool timeout); that changes timing, not what is asserted.
+     */
+    private static final int BURST_POOL_SIZE = 12;
 
     /** Small pool owned by the class, used only for set-up, truncation and catalog queries. */
     private static HikariDataSource admin;
@@ -256,144 +270,196 @@ class PostgresPersistenceTest {
     @Test
     void twoInstancesEnrollBurstFillsExactlyTheSeatsAndGivesUniqueWaitlistPositions() throws Exception {
         int threads = 20;
-        Instance[] instances = twoInstances(new OfferingConfig(OFFERING, 5, Set.of(PREREQ)), threads);
-        for (int i = 0; i < threads; i++) {
-            instances[0].directory().registerLearner("b" + i, Set.of(PREREQ));
-        }
-
-        List<EnrollResult> results = race(threads, i -> () -> instances[i % 2].service().enroll("b" + i));
-
-        Set<String> enrolled = new HashSet<>();
-        List<EnrollResult> waitlisted = new ArrayList<>();
-        for (EnrollResult r : results) {
-            if (r.status() == EnrollStatus.ENROLLED) {
-                enrolled.add(r.learnerId());
-            } else if (r.status() == EnrollStatus.WAITLISTED) {
-                waitlisted.add(r);
+        Instance[] instances = twoInstances(new OfferingConfig(OFFERING, 5, Set.of(PREREQ)));
+        for (int round = 0; round < BURST_ROUNDS; round++) {
+            resetRegistrationsAndLearners();
+            for (int i = 0; i < threads; i++) {
+                instances[0].directory().registerLearner("b" + i, Set.of(PREREQ));
             }
-        }
-        assertEquals(5, enrolled.size());
-        assertEquals(15, waitlisted.size());
-        List<Integer> positions = waitlisted.stream().map(r -> r.waitlistPosition().orElseThrow()).sorted().toList();
-        assertEquals(IntStream.rangeClosed(1, 15).boxed().toList(), positions);
 
-        OfferingSnapshot s = instances[1].service().getSnapshot();
-        assertEquals(s, instances[0].service().getSnapshot());
-        SharedAssertions.invariants(s);
-        assertEquals(enrolled, Set.copyOf(s.enrolledIds()));
-        for (EnrollResult r : waitlisted) {
-            assertEquals(r.learnerId(), s.waitlistIds().get(r.waitlistPosition().orElseThrow() - 1),
-                    "the position reported to the caller is the learner's place in the stored queue");
+            List<EnrollResult> results = race(threads, i -> () -> instances[i % 2].service().enroll("b" + i));
+
+            Set<String> enrolled = new HashSet<>();
+            List<EnrollResult> waitlisted = new ArrayList<>();
+            for (EnrollResult r : results) {
+                if (r.status() == EnrollStatus.ENROLLED) {
+                    enrolled.add(r.learnerId());
+                } else if (r.status() == EnrollStatus.WAITLISTED) {
+                    waitlisted.add(r);
+                }
+            }
+            assertEquals(5, enrolled.size(), "round " + round);
+            assertEquals(15, waitlisted.size(), "round " + round);
+            List<Integer> positions =
+                    waitlisted.stream().map(r -> r.waitlistPosition().orElseThrow()).sorted().toList();
+            assertEquals(IntStream.rangeClosed(1, 15).boxed().toList(), positions, "round " + round);
+
+            OfferingSnapshot s = instances[1].service().getSnapshot();
+            assertEquals(s, instances[0].service().getSnapshot());
+            SharedAssertions.invariants(s);
+            assertEquals(enrolled, Set.copyOf(s.enrolledIds()));
+            for (EnrollResult r : waitlisted) {
+                assertEquals(r.learnerId(), s.waitlistIds().get(r.waitlistPosition().orElseThrow() - 1),
+                        "the position reported to the caller is the learner's place in the stored queue");
+            }
         }
     }
 
     @Test
     void twoInstancesMixedBurstKeepsInvariantsAndLeavesNoSeatOpenWhileAnEligibleLearnerWaits() throws Exception {
-        Instance[] instances = twoInstances(new OfferingConfig(OFFERING, 5, Set.of(PREREQ)), 27);
+        Instance[] instances = twoInstances(new OfferingConfig(OFFERING, 5, Set.of(PREREQ)));
+        for (int round = 0; round < BURST_ROUNDS; round++) {
+            resetRegistrationsAndLearners();
+            mixedBurstRound(instances, "round " + round);
+        }
+    }
+
+    /**
+     * One round of the mixed burst, in two racing phases. Every worker sends its operation to one instance and
+     * then reads a snapshot through the other, checking the invariants and the open-seat rule at that point.
+     */
+    private void mixedBurstRound(Instance[] instances, String round) throws Exception {
         PostgresLearnerDirectory directory = instances[0].directory();
         CourseOfferingService seeder = instances[0].service();
-        // Seed, in order: e0..e4 enrolled; waitlist x, w0..w9. Then x loses eligibility (skip-and-retain case).
-        List<String> initialWaitlist = new ArrayList<>(List.of("x"));
+        // Seed, in order: e0..e4 enrolled; waitlist x, w0, w1, w2. Then x loses eligibility (skip-and-retain case).
         for (int i = 0; i < 5; i++) {
             directory.registerLearner("e" + i, Set.of(PREREQ));
             assertEquals(EnrollStatus.ENROLLED, seeder.enroll("e" + i).status());
         }
-        directory.registerLearner("x", Set.of(PREREQ));
-        assertEquals(EnrollStatus.WAITLISTED, seeder.enroll("x").status());
-        for (int i = 0; i < 10; i++) {
-            directory.registerLearner("w" + i, Set.of(PREREQ));
-            assertEquals(EnrollStatus.WAITLISTED, seeder.enroll("w" + i).status());
-            initialWaitlist.add("w" + i);
+        for (String id : List.of("x", "w0", "w1", "w2")) {
+            directory.registerLearner(id, Set.of(PREREQ));
+            assertEquals(EnrollStatus.WAITLISTED, seeder.enroll(id).status());
         }
         directory.updateCompletedCourses("x", Set.of());
-        for (int i = 0; i < 20; i++) {
-            directory.registerLearner("n" + i, Set.of(PREREQ));
+        Set<String> ineligible = Set.of("x");
+        List<String> newcomers = IntStream.range(0, 20).mapToObj(i -> "n" + i).toList();
+        List<String> lateComers = IntStream.range(0, 6).mapToObj(i -> "m" + i).toList();
+        for (String id : newcomers) {
+            directory.registerLearner(id, Set.of(PREREQ));
+        }
+        for (String id : lateComers) {
+            directory.registerLearner(id, Set.of(PREREQ));
         }
 
-        // 27 workers, alternating instances; a learner's enroll and drop go to different instances.
-        record Op(String learnerId, boolean enroll, boolean drop) {}
-        List<Op> ops = new ArrayList<>();
+        // Phase 1 (26 workers): five enrolled drops free five seats, but only w1 and w2 are certain to want one
+        // (w0 drops concurrently), so newcomers n0..n19 race the drops for the other seats.
+        List<Op> phase1 = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
-            ops.add(new Op("e" + i, false, true)); // enrolled drop: opens a seat, promotes
+            phase1.add(new Op("e" + i, true));
         }
-        ops.add(new Op("w0", false, true)); // waitlist drop (or a drop after being promoted)
-        ops.add(new Op("w1", false, true));
-        for (int i = 0; i < 20; i++) {
-            ops.add(new Op("n" + i, true, i % 2 == 0)); // new learners; even ones leave again
-        }
-        List<DropResult> drops = race(ops.size(), i -> () -> {
-            Op op = ops.get(i);
-            if (op.enroll()) {
-                EnrollStatus st = instances[i % 2].service().enroll(op.learnerId()).status();
-                assertTrue(st == EnrollStatus.ENROLLED || st == EnrollStatus.WAITLISTED, op.learnerId() + ": " + st);
-                SharedAssertions.invariants(instances[i % 2].service().getSnapshot());
-            }
-            if (!op.drop()) {
-                return null;
-            }
-            DropResult r = instances[(i + 1) % 2].service().drop(op.learnerId());
-            SharedAssertions.invariants(instances[(i + 1) % 2].service().getSnapshot());
-            return r;
-        });
+        phase1.add(new Op("w0", true));
+        newcomers.forEach(id -> phase1.add(new Op(id, false)));
+        List<Object> results1 = race(phase1.size(), i -> () -> apply(instances, i, phase1.get(i), ineligible));
 
-        Set<String> dropped = new HashSet<>();
-        List<String> promoted = new ArrayList<>();
-        for (int i = 0; i < ops.size(); i++) {
-            DropResult r = drops.get(i);
-            if (r == null) {
-                continue;
-            }
-            String id = ops.get(i).learnerId();
-            dropped.add(id);
-            if (id.startsWith("e")) {
-                assertEquals(DropStatus.DROPPED, r.status(), id); // only this worker touches an initially enrolled learner
+        Set<String> seatedByEnroll = new HashSet<>();
+        List<String> promoted1 = new ArrayList<>();
+        for (int i = 0; i < phase1.size(); i++) {
+            String id = phase1.get(i).learnerId();
+            if (results1.get(i) instanceof DropResult d) {
+                if (id.equals("w0")) { // dropped from the waitlist, or after being promoted
+                    assertTrue(d.status() == DropStatus.DROPPED || d.status() == DropStatus.REMOVED_FROM_WAITLIST,
+                            round + " w0: " + d.status());
+                } else { // only this worker touches an initially enrolled learner
+                    assertEquals(DropStatus.DROPPED, d.status(), round + " " + id);
+                }
+                d.promotedLearnerId().ifPresent(promoted1::add);
             } else {
-                assertTrue(r.status() == DropStatus.DROPPED || r.status() == DropStatus.REMOVED_FROM_WAITLIST,
-                        id + ": " + r.status());
+                EnrollStatus st = ((EnrollResult) results1.get(i)).status();
+                assertTrue(st == EnrollStatus.ENROLLED || st == EnrollStatus.WAITLISTED, round + " " + id + ": " + st);
+                if (st == EnrollStatus.ENROLLED) {
+                    seatedByEnroll.add(id);
+                }
             }
-            r.promotedLearnerId().ifPresent(promoted::add);
         }
-        assertEquals(promoted.size(), new HashSet<>(promoted).size(), "a learner was promoted twice: " + promoted);
-        assertFalse(promoted.contains("x"), "an ineligible learner was promoted");
+        assertEquals(promoted1.size(), new HashSet<>(promoted1).size(), round + ": promoted twice: " + promoted1);
+        assertFalse(promoted1.contains("x"), round + ": an ineligible learner was promoted");
 
-        OfferingSnapshot s = instances[1].service().getSnapshot();
-        assertEquals(s, instances[0].service().getSnapshot());
+        OfferingSnapshot s1 = instances[1].service().getSnapshot();
+        assertEquals(s1, instances[0].service().getSnapshot());
+        assertConsistent(s1, ineligible);
+        Set<String> present1 = new HashSet<>(s1.enrolledIds());
+        present1.addAll(s1.waitlistIds());
+        Set<String> expectedPresent1 = new HashSet<>(newcomers);
+        expectedPresent1.addAll(List.of("x", "w1", "w2"));
+        assertEquals(expectedPresent1, present1, round + ": a registration was lost or resurrected");
+        assertEquals(5, s1.enrolledIds().size(), round);
+        // FIFO: w1 and w2 queued ahead of every newcomer, so they hold seats before any newcomer does.
+        assertTrue(s1.enrolledIds().containsAll(List.of("w1", "w2")), round + ": " + s1.enrolledIds());
+        List<String> seatedNewcomers = s1.enrolledIds().stream().filter(id -> id.startsWith("n")).toList();
+        assertEquals(3, seatedNewcomers.size(), round + ": " + s1.enrolledIds());
+        Set<String> expectedSeated = new HashSet<>(seatedByEnroll);
+        promoted1.stream().filter(id -> id.startsWith("n")).forEach(expectedSeated::add);
+        assertEquals(expectedSeated, Set.copyOf(seatedNewcomers), round + ": reported seats differ from stored seats");
+        assertEquals("x", s1.waitlistIds().get(0), round + ": skipped learner must keep the head of the queue");
+
+        // Phase 2 (11 workers): the three seated newcomers drop (each must promote, since 17 eligible learners
+        // wait), the two learners at the tail of the queue drop, and six late comers enroll.
+        List<String> waitlist1 = s1.waitlistIds();
+        List<String> tail = waitlist1.subList(waitlist1.size() - 2, waitlist1.size());
+        List<Op> phase2 = new ArrayList<>();
+        seatedNewcomers.forEach(id -> phase2.add(new Op(id, true)));
+        tail.forEach(id -> phase2.add(new Op(id, true)));
+        lateComers.forEach(id -> phase2.add(new Op(id, false)));
+        List<Object> results2 = race(phase2.size(), i -> () -> apply(instances, i, phase2.get(i), ineligible));
+
+        Set<String> promoted2 = new HashSet<>();
+        for (int i = 0; i < phase2.size(); i++) {
+            String id = phase2.get(i).learnerId();
+            if (results2.get(i) instanceof DropResult d) {
+                if (seatedNewcomers.contains(id)) {
+                    assertEquals(DropStatus.DROPPED, d.status(), round + " " + id);
+                    assertTrue(d.promotedLearnerId().isPresent(), round + ": enrolled drop did not promote: " + id);
+                    assertTrue(promoted2.add(d.promotedLearnerId().get()), round + ": promoted twice");
+                } else {
+                    assertEquals(DropStatus.REMOVED_FROM_WAITLIST, d.status(), round + " " + id);
+                    assertTrue(d.promotedLearnerId().isEmpty(), round + ": a waitlist drop promoted");
+                }
+            } else {
+                // Every drop promotes inside its own transaction, so no enroll on either instance ever sees a seat.
+                assertEquals(EnrollStatus.WAITLISTED, ((EnrollResult) results2.get(i)).status(), round + " " + id);
+            }
+        }
+        List<String> eligibleQueue1 = waitlist1.stream().filter(id -> !ineligible.contains(id)).toList();
+        assertEquals(Set.copyOf(eligibleQueue1.subList(0, 3)), promoted2,
+                round + ": promotions across instances must take the earliest eligible learners");
+
+        OfferingSnapshot s2 = instances[0].service().getSnapshot();
+        assertEquals(s2, instances[1].service().getSnapshot());
+        assertConsistent(s2, ineligible);
+        Set<String> expectedEnrolled2 = new HashSet<>(s1.enrolledIds());
+        seatedNewcomers.forEach(expectedEnrolled2::remove);
+        expectedEnrolled2.addAll(promoted2);
+        assertEquals(expectedEnrolled2, Set.copyOf(s2.enrolledIds()), round);
+        List<String> expectedQueuePrefix = new ArrayList<>(waitlist1);
+        expectedQueuePrefix.removeAll(promoted2);
+        expectedQueuePrefix.removeAll(tail);
+        assertEquals(expectedQueuePrefix, s2.waitlistIds().subList(0, expectedQueuePrefix.size()),
+                round + ": queue order changed");
+        assertEquals(Set.copyOf(lateComers),
+                Set.copyOf(s2.waitlistIds().subList(expectedQueuePrefix.size(), s2.waitlistIds().size())),
+                round + ": late comers must join the tail");
+    }
+
+    private record Op(String learnerId, boolean drop) {}
+
+    /** Runs one operation on instance {@code worker % 2}, then checks a snapshot read through the other one. */
+    private static Object apply(Instance[] instances, int worker, Op op, Set<String> ineligible) {
+        CourseOfferingService target = instances[worker % 2].service();
+        Object result = op.drop() ? target.drop(op.learnerId()) : target.enroll(op.learnerId());
+        assertConsistent(instances[(worker + 1) % 2].service().getSnapshot(), ineligible);
+        return result;
+    }
+
+    /**
+     * The shared invariants, plus: a seat may be open only while nobody eligible waits. Eligibility does not change
+     * during a race, so the ineligible set is fixed. A snapshot takes the offering row lock, so it is a consistent
+     * point between two committed operations.
+     */
+    private static void assertConsistent(OfferingSnapshot s, Set<String> ineligible) {
         SharedAssertions.invariants(s);
-        // Nothing lost, nothing resurrected: exactly the learners that never dropped are still registered.
-        Set<String> expectedPresent = new HashSet<>(initialWaitlist);
-        for (int i = 0; i < 20; i++) {
-            expectedPresent.add("n" + i);
-        }
-        expectedPresent.removeAll(dropped);
-        Set<String> present = new HashSet<>(s.enrolledIds());
-        present.addAll(s.waitlistIds());
-        assertEquals(expectedPresent, present);
-        // Every promotion that was reported was committed (unless that learner dropped afterwards).
-        for (String p : promoted) {
-            assertTrue(dropped.contains(p) || s.enrolledIds().contains(p), "reported promotion lost: " + p);
-        }
-        // No open seat while an eligible learner waits.
         if (s.availableSeats() > 0) {
-            for (String waiting : s.waitlistIds()) {
-                assertFalse(directory.findLearner(waiting).orElseThrow().completedCourses().contains(PREREQ),
-                        "seat open while eligible learner waits: " + waiting);
-            }
-        }
-        assertEquals(5, s.enrolledIds().size(), "18 eligible learners remain, so every seat must be taken");
-        // Skip-and-retain: x is never enrolled and keeps the head of the queue.
-        assertEquals("x", s.waitlistIds().get(0));
-        // FIFO across instances: among w2..w9 the enrolled ones are exactly the earliest ones.
-        List<String> survivors = initialWaitlist.subList(3, initialWaitlist.size()); // w2..w9
-        boolean waitingSeen = false;
-        for (String w : survivors) {
-            boolean waiting = s.waitlistIds().contains(w);
-            assertFalse(waitingSeen && !waiting, "promotion skipped an earlier eligible learner before " + w);
-            waitingSeen |= waiting;
-        }
-        if (waitingSeen) {
-            for (String id : s.enrolledIds()) {
-                assertFalse(id.startsWith("n"), "a later learner got a seat while " + survivors + " still wait");
-            }
+            assertTrue(ineligible.containsAll(s.waitlistIds()),
+                    "seat open while an eligible learner waits: " + s.waitlistIds());
         }
     }
 
@@ -465,8 +531,11 @@ class PostgresPersistenceTest {
                         ps.executeUpdate();
                     }
                 });
-                assertEquals("23505", e.getSQLState(), "expected unique_violation");
-                assertTrue(e.getMessage().contains("registrations_pkey"), "expected the primary key to reject it");
+                PSQLException pg = findInChain(e, PSQLException.class);
+                assertEquals("23505", pg.getSQLState(), "expected unique_violation");
+                assertNotNull(pg.getServerErrorMessage(), "expected a server error report");
+                assertEquals("registrations_pkey", pg.getServerErrorMessage().getConstraint(),
+                        "expected the primary key to reject it");
             }
         }
         assertEquals(before, service.getSnapshot());
@@ -476,16 +545,42 @@ class PostgresPersistenceTest {
 
     private record Instance(PostgresLearnerDirectory directory, PostgresCourseOfferingService service) {}
 
-    /** Two independent pools and service objects over one database, as two API containers would have. */
-    private Instance[] twoInstances(OfferingConfig config, int poolSize) {
+    /**
+     * Two independent pools and service objects over one database, as two API containers would have. Each pool is
+     * warmed to its full size first: HikariCP otherwise returns after one connection and adds the rest slowly on a
+     * single thread, so a race started at once would run on one or two connections and be mostly serialized.
+     */
+    private Instance[] twoInstances(OfferingConfig config) throws SQLException {
         Instance[] instances = new Instance[2];
         for (int i = 0; i < 2; i++) {
-            HikariDataSource ds = openPool(URL, poolSize); // one connection per worker: no pool wait in the race
+            HikariDataSource ds = openPool(URL, BURST_POOL_SIZE);
+            warm(ds);
             Database.migrate(ds);
             PostgresLearnerDirectory directory = new PostgresLearnerDirectory(ds);
             instances[i] = new Instance(directory, new PostgresCourseOfferingService(ds, config, directory));
         }
         return instances;
+    }
+
+    /** Opens every connection the pool may hold, all at once, then returns them; they stay open as idle. */
+    private static void warm(HikariDataSource ds) throws SQLException {
+        int size = ds.getMaximumPoolSize();
+        List<Connection> held = new ArrayList<>();
+        try {
+            for (int i = 0; i < size; i++) {
+                held.add(ds.getConnection());
+            }
+        } finally {
+            for (Connection c : held) {
+                c.close();
+            }
+        }
+        assertEquals(size, ds.getHikariPoolMXBean().getTotalConnections(), "pool not warmed to full size");
+    }
+
+    /** Between burst rounds: empties registrations and learners, keeps the offering row the services rely on. */
+    private static void resetRegistrationsAndLearners() {
+        exec("TRUNCATE registrations, learners");
     }
 
     /** Runs one task per thread, all released together by a start latch; returns results in task order. */
@@ -571,16 +666,45 @@ class PostgresPersistenceTest {
         }
     }
 
-    /** No message anywhere in the cause chain may contain a credential or a full JDBC URL. */
+    /**
+     * No message in the whole exception graph may contain a credential or a full JDBC URL. The graph follows
+     * causes, suppressed exceptions and {@link SQLException#getNextException()} chains; a visited set stops cycles.
+     */
     private static void assertNoCredentials(Throwable thrown, String... forbidden) {
-        int depth = 0;
-        for (Throwable t = thrown; t != null && depth < 20; t = t.getCause(), depth++) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Deque<Throwable> pending = new ArrayDeque<>();
+        pending.push(thrown);
+        while (!pending.isEmpty()) {
+            Throwable t = pending.pop();
+            if (!visited.add(t)) {
+                continue;
+            }
             String message = String.valueOf(t.getMessage());
             for (String secret : forbidden) {
                 assertFalse(message.contains(secret),
                         t.getClass().getSimpleName() + " message exposes a credential or the JDBC URL");
             }
+            if (t.getCause() != null) {
+                pending.push(t.getCause());
+            }
+            for (Throwable suppressed : t.getSuppressed()) {
+                pending.push(suppressed);
+            }
+            if (t instanceof SQLException sql && sql.getNextException() != null) {
+                pending.push(sql.getNextException());
+            }
         }
+    }
+
+    /** The first exception of the given type in the cause chain (HikariCP passes driver exceptions through). */
+    private static <T extends Throwable> T findInChain(Throwable thrown, Class<T> type) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable t = thrown; t != null && visited.add(t); t = t.getCause()) {
+            if (type.isInstance(t)) {
+                return type.cast(t);
+            }
+        }
+        throw new AssertionError("no " + type.getSimpleName() + " in the cause chain of " + thrown.getClass());
     }
 
     private static void exec(String sql) {
