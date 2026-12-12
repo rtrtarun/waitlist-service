@@ -363,17 +363,20 @@ jobs:
             fi
             sleep 2
           done
-          # S1-07: once the image requires authentication, generate a throwaway
-          # HMAC key here and pass the auth variables by name (never echo values):
-          #   key="$(openssl rand -base64 48)"
-          #   echo "::add-mask::${key}"
-          #   export AUTH_HMAC_SECRET="${key}" AUTH_ISSUER=waitlist-verify AUTH_AUDIENCE=waitlist-api
-          #   echo "AUTH_HMAC_SECRET=${key}" >> "${GITHUB_ENV}"   (for the token step below)
-          # and add to the docker run line below:
-          #   -e AUTH_ISSUER -e AUTH_AUDIENCE -e AUTH_HMAC_SECRET
+          # The image requires authentication: a throwaway HMAC key, masked, passed
+          # by name and kept for the token step below (never echoed).
+          key="$(openssl rand -base64 48)"
+          echo "::add-mask::${key}"
+          {
+            echo "AUTH_HMAC_SECRET=${key}"
+            echo "AUTH_ISSUER=waitlist-verify"
+            echo "AUTH_AUDIENCE=waitlist-api"
+          } >> "${GITHUB_ENV}"
+          export AUTH_HMAC_SECRET="${key}" AUTH_ISSUER=waitlist-verify AUTH_AUDIENCE=waitlist-api
           DB_PASSWORD="${pw}" docker run -d --name verify-api --network waitlist-verify -p 8080:8080 \
             -e DATABASE_URL=jdbc:postgresql://verify-db:5432/waitlist \
             -e DB_USER=waitlist -e DB_PASSWORD \
+            -e AUTH_ISSUER -e AUTH_AUDIENCE -e AUTH_HMAC_SECRET \
             -e PREREQUISITES=CS101 \
             "${IMAGE}@${DIGEST}" >/dev/null
 
@@ -390,16 +393,18 @@ jobs:
             code="$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/v1/health || true)"
           done
           echo "GET /v1/health -> ${code}"
-          # S1-07: mint dev tokens with DevTokenCli from the published image and
-          # mask them before use, for example:
-          #   admin="$(docker run --rm -e AUTH_HMAC_SECRET -e AUTH_ISSUER -e AUTH_AUDIENCE \
-          #     --entrypoint java "${IMAGE}@${DIGEST}" -cp /app/app.jar \
-          #     com.assessment.waitlist.security.DevTokenCli ci-admin ADMIN)"
-          #   echo "::add-mask::${admin}"
-          # then a LEARNER token for ci-learner, and send
-          #   -H "Authorization: Bearer ${admin}"   on the learner PUT and
-          #   -H "Authorization: Bearer ${learner}" on the enroll PUT.
+          # Dev tokens come from DevTokenCli in the published image and are masked.
+          mint() {
+            docker run --rm -e AUTH_HMAC_SECRET -e AUTH_ISSUER -e AUTH_AUDIENCE \
+              --entrypoint java "${IMAGE}@${DIGEST}" -cp /app/app.jar \
+              com.assessment.waitlist.security.DevTokenCli "$1" "$2"
+          }
+          admin="$(mint ci-admin ADMIN)"
+          echo "::add-mask::${admin}"
+          learner="$(mint ci-learner LEARNER)"
+          echo "::add-mask::${learner}"
           code="$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
+            -H "Authorization: Bearer ${admin}" \
             "http://localhost:8080/v1/learners/ci-learner?completedCourses=CS101")"
           echo "PUT /v1/learners/ci-learner -> ${code}"
           if [ "${code}" != "200" ]; then
@@ -407,6 +412,7 @@ jobs:
             exit 1
           fi
           code="$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
+            -H "Authorization: Bearer ${learner}" \
             http://localhost:8080/v1/offering/enrollments/ci-learner)"
           echo "PUT /v1/offering/enrollments/ci-learner -> ${code}"
           if [ "${code}" != "201" ]; then

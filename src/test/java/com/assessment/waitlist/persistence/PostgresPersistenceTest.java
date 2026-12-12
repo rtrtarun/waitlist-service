@@ -69,8 +69,14 @@ import org.postgresql.util.PSQLException;
 @EnabledIfEnvironmentVariable(named = "TEST_DATABASE_URL", matches = ".+")
 class PostgresPersistenceTest {
     private static final String URL = System.getenv("TEST_DATABASE_URL");
-    private static final String USER = System.getenv().getOrDefault("TEST_DATABASE_USER", "waitlist");
-    private static final String PASSWORD = System.getenv().getOrDefault("TEST_DATABASE_PASSWORD", "waitlist");
+
+    private static String user() {
+        return TestDatabaseEnv.user();
+    }
+
+    private static String password() {
+        return TestDatabaseEnv.password();
+    }
 
     private static final String OFFERING = "PG301";
     private static final String PREREQ = "CS101";
@@ -96,7 +102,7 @@ class PostgresPersistenceTest {
 
     @BeforeAll
     static void openAdminPool() {
-        admin = Database.createPool(URL, USER, PASSWORD, 2);
+        admin = Database.createPool(URL, user(), password(), 2);
         Database.migrate(admin);
     }
 
@@ -199,7 +205,7 @@ class PostgresPersistenceTest {
                 () -> new PostgresCourseOfferingService(ds, drifted, directory));
         assertNotNull(refused.getMessage());
         assertTrue(refused.getMessage().contains(OFFERING), "message must name the offering");
-        assertNoCredentials(refused, PASSWORD, URL);
+        assertNoCredentials(refused, password(), URL);
 
         try (Connection c = admin.getConnection(); PreparedStatement ps = c.prepareStatement(
                 "SELECT capacity, prerequisites FROM offerings WHERE offering_id = ?")) {
@@ -495,12 +501,12 @@ class PostgresPersistenceTest {
                 () -> new PostgresCourseOfferingService(unreachable, CONFIG, new PostgresLearnerDirectory(unreachable)));
         for (Executable op : operations) {
             OfferingStoreException e = assertThrows(OfferingStoreException.class, op);
-            assertNoCredentials(e, badPassword, badUrl, PASSWORD, URL);
+            assertNoCredentials(e, badPassword, badUrl, password(), URL);
         }
         // Startup with the production pool factory fails fast as well, also without credentials.
         RuntimeException startup = assertThrows(RuntimeException.class,
-                () -> Database.createPool(badUrl, USER, badPassword, 1).close());
-        assertNoCredentials(startup, badPassword, badUrl, PASSWORD, URL);
+                () -> Database.createPool(badUrl, user(), badPassword, 1).close());
+        assertNoCredentials(startup, badPassword, badUrl, password(), URL);
 
         assertEquals(before, service.getSnapshot());
         assertTrue(directory.findLearner("n2").isEmpty());
@@ -611,7 +617,7 @@ class PostgresPersistenceTest {
     }
 
     private HikariDataSource openPool(String url, int size) {
-        HikariDataSource ds = Database.createPool(url, USER, PASSWORD, size);
+        HikariDataSource ds = Database.createPool(url, user(), password(), size);
         pools.add(ds);
         return ds;
     }
@@ -620,7 +626,7 @@ class PostgresPersistenceTest {
     private HikariDataSource unreachablePool(String url, String password) {
         HikariConfig cfg = new HikariConfig();
         cfg.setJdbcUrl(url);
-        cfg.setUsername(USER);
+        cfg.setUsername(user());
         cfg.setPassword(password);
         cfg.setMaximumPoolSize(1);
         cfg.setConnectionTimeout(250); // HikariCP minimum

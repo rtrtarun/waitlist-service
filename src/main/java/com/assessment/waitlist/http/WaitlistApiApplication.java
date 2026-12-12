@@ -23,7 +23,9 @@ import java.net.InetSocketAddress;
  *   <li>DATABASE_URL (jdbc:postgresql://host:5432/db), DB_USER, DB_PASSWORD, DB_POOL_SIZE (10):
  *       when DATABASE_URL is set the PostgreSQL store is used, otherwise state is in memory</li>
  *   <li>AUTH_ISSUER, AUTH_AUDIENCE (required), exactly one of AUTH_JWKS_URL or AUTH_HMAC_SECRET (required),
- *       AUTH_ROLES_CLAIM (roles): see security-design 4.5; startup fails with a message naming the variable</li>
+ *       AUTH_ROLES_CLAIM (roles): see security-design 4.5; startup fails, before any database work, with
+ *       a message naming the variable (never its value). HMAC mode is for development: mint tokens with
+ *       {@code com.assessment.waitlist.security.DevTokenCli} (security-design 4.6)</li>
  * </ul>
  */
 public final class WaitlistApiApplication {

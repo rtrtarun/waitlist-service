@@ -23,10 +23,12 @@ import net.jqwik.api.lifecycle.SkipExecutionHook;
  * {@code docker compose --profile test run --rm tests}). Truncates every table before each try: point it at a
  * scratch database.
  *
- * <p>Shrinking is OFF here. jqwik's default BOUNDED shrinking runs on a pool thread that keeps going after its
- * 10-second timeout, so it would truncate and write the shared database while the next property runs. FULL
- * shrinking against a database can run for very long (one local experiment ran out of heap after 45 minutes). A
- * failure still reports its seed and original sample; replay that seed locally with FULL shrinking to minimise it.
+ * <p>Shrinking is OFF here. In jqwik 1.10.2 the default BOUNDED shrinking (PropertyShrinker.withTimeout) runs in a
+ * CompletableFuture and, on timeout, sets a volatile {@code shrinkingInterrupted} flag. The background thread only
+ * stops at its next shrink step, and the step already running (up to about 60 database actions) can still overlap
+ * the next property's {@code @BeforeTry} truncate and write to the shared database. FULL shrinking against a
+ * database can run for very long (one local experiment ran out of heap after 45 minutes). A failure still reports
+ * its seed and original sample; replay that seed locally with FULL shrinking to minimise it.
  */
 @PropertyDefaults(tries = 100, shrinking = ShrinkingMode.OFF)
 @AddLifecycleHook(PostgresCourseOfferingServiceProperties.RequiresTestDatabase.class)
@@ -36,8 +38,7 @@ class PostgresCourseOfferingServiceProperties extends CourseOfferingServicePrope
     @BeforeContainer
     static void openPool() {
         ds = Database.createPool(System.getenv("TEST_DATABASE_URL"),
-                System.getenv().getOrDefault("TEST_DATABASE_USER", "waitlist"),
-                System.getenv().getOrDefault("TEST_DATABASE_PASSWORD", "waitlist"), 10);
+                TestDatabaseEnv.user(), TestDatabaseEnv.password(), 10);
         Database.migrate(ds);
     }
 

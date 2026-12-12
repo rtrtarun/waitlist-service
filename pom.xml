@@ -18,6 +18,14 @@
 
   <dependencyManagement>
     <dependencies>
+      <!-- Keeps every JUnit artifact, jqwik's transitive Platform ones included, on one version (T-03). -->
+      <dependency>
+        <groupId>org.junit</groupId>
+        <artifactId>junit-bom</artifactId>
+        <version>${junit.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
       <!-- Aligns the Jackson modules that the test-only contract validator pulls in at mixed versions (T-05). -->
       <dependency>
         <groupId>com.fasterxml.jackson</groupId>
