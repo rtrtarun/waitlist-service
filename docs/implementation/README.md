@@ -123,7 +123,7 @@ For a Careful task, add: "Explain how the code behaves when two requests (or two
 |---|---|---|
 | Core (domain, HTTP, PostgreSQL, Docker) | Done | 46 tests green in Docker (see ai-use-log Entry 2) |
 | S1 Authentication and authorization | In progress | S1-01 done (55 tests green, verified by the lead); S1-02 to S1-09 next, after T-01, T-02, T-05; S1-10 waits for O2 |
-| T Test suite | Designed | T-01 done; T-02, T-05 next; T-03, T-04, T-06, T-07, T-08, T-10 after S1-09; T-09 after submission |
+| T Test suite | In progress | T-01 done (55 tests green; JaCoCo line 84.0%, branch 78.2%); T-02, T-05 next; T-03, T-04, T-06, T-07, T-08, T-10 after S1-09; T-09 after submission |
 | H2 Production hardening | Designed (task level) | H2-01, H2-02, H2-06 are in the submission cut line; the rest after submission |
 | SUB Assessment submission | Designed | After the cut line; SUB-02 needs the owner's session prompts |
 
