@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 class WaitlistHttpApiTest {
+    private static final String ENROLL = "/v1/offering/enrollments/{learnerId}";
     private WaitlistHttpServer server;
     private HttpClient client;
     private String base;
@@ -43,10 +44,35 @@ class WaitlistHttpApiTest {
         server.stop();
     }
 
-    private HttpResponse<String> call(String method, String path) throws Exception {
+    private HttpResponse<String> send(String method, String path) throws Exception {
         HttpRequest req = HttpRequest.newBuilder(URI.create(base + path))
                 .method(method, HttpRequest.BodyPublishers.noBody()).build();
         return client.send(req, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static String contentType(HttpResponse<String> res) {
+        return res.headers().firstValue("Content-Type").orElse(null);
+    }
+
+    /** The one choke point: every documented exchange is validated against openapi.yaml. */
+    private HttpResponse<String> call(String method, String path) throws Exception {
+        HttpResponse<String> res = send(method, path);
+        OpenApiContract.assertConforms(method, path, res.statusCode(), contentType(res), res.body());
+        return res;
+    }
+
+    /** Blank or empty learnerId: invalid by the spec itself, so only the response is validated against the operation. */
+    private HttpResponse<String> callInvalidId(String method, String path, String template) throws Exception {
+        HttpResponse<String> res = send(method, path);
+        OpenApiContract.assertInvalidRequestResponseConforms(method, template, res.statusCode(), contentType(res), res.body());
+        return res;
+    }
+
+    /** Routing failures the contract does not document (unknown path or method): must be reported as such. */
+    private HttpResponse<String> callUndocumented(String expectedKey, String method, String path) throws Exception {
+        HttpResponse<String> res = send(method, path);
+        OpenApiContract.assertUndocumented(expectedKey, method, path, res.statusCode(), contentType(res), res.body());
+        return res;
     }
 
     private void learner(String id, String courses) throws Exception {
@@ -90,8 +116,8 @@ class WaitlistHttpApiTest {
 
         assertEquals(404, call("PUT", "/v1/offering/enrollments/ghost").statusCode());
         assertEquals(400, call("PUT", "/v1/offering/enrollments/%20s1%20").statusCode());
-        assertEquals(400, call("PUT", "/v1/offering/enrollments/").statusCode());
-        assertEquals(400, call("DELETE", "/v1/offering/enrollments/%20").statusCode());
+        assertEquals(400, callInvalidId("PUT", "/v1/offering/enrollments/", ENROLL).statusCode());
+        assertEquals(400, callInvalidId("DELETE", "/v1/offering/enrollments/%20", ENROLL).statusCode());
         assertEquals(400, call("PUT", "/v1/learners/%20x").statusCode());
     }
 
@@ -109,10 +135,10 @@ class WaitlistHttpApiTest {
 
     @Test
     void routingErrorsAndOps() throws Exception {
-        assertEquals(405, call("POST", "/v1/offering/enrollments/s1").statusCode());
-        assertEquals(405, call("DELETE", "/v1/offering").statusCode());
-        assertEquals(404, call("GET", "/v1/nothing").statusCode());
-        assertEquals(404, call("GET", "/other").statusCode());
+        assertEquals(405, callUndocumented("validation.request.operation.notAllowed", "POST", "/v1/offering/enrollments/s1").statusCode());
+        assertEquals(405, callUndocumented("validation.request.operation.notAllowed", "DELETE", "/v1/offering").statusCode());
+        assertEquals(404, callUndocumented("validation.request.path.missing", "GET", "/v1/nothing").statusCode());
+        assertEquals(404, callUndocumented("validation.request.path.missing", "GET", "/other").statusCode());
         assertEquals(200, call("GET", "/v1/health").statusCode());
         HttpResponse<String> spec = call("GET", "/v1/openapi.yaml");
         assertEquals(200, spec.statusCode());
