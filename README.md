@@ -175,8 +175,12 @@ Handlers in `http` only parse, call one service method and encode. All domain po
 ```bash
 git clone https://github.com/rtrtarun/waitlist-service.git
 cd waitlist-service
-cp .env.example .env        # then set POSTGRES_PASSWORD to a value of your own
+cp .env.example .env
+# Edit .env: set POSTGRES_PASSWORD, and replace AUTH_HMAC_SECRET with a random secret of your own:
+openssl rand -base64 48     # copy the output into AUTH_HMAC_SECRET
 ```
+
+The `AUTH_HMAC_SECRET` placeholder in `.env.example` is deliberately too short: the API refuses to start until you replace it. Never commit `.env`.
 
 ### Configure
 
@@ -193,8 +197,13 @@ The service reads **environment variables** only. Docker Compose sets them from 
 | `PORT` | `8080` | Listen port |
 | `BIND_ADDRESS` | loopback | Set to `0.0.0.0` in containers (the image does this) |
 | `POSTGRES_PASSWORD` | none | Compose only: password for the bundled PostgreSQL |
+| `AUTH_ISSUER` | none (required) | The exact `iss` the API accepts |
+| `AUTH_AUDIENCE` | none (required) | The `aud` the API accepts |
+| `AUTH_HMAC_SECRET` | none | Development: HS256 shared secret, at least 32 bytes. Set this **or** `AUTH_JWKS_URL`, never both. Compose requires it |
+| `AUTH_JWKS_URL` | none | Production: an `https://` JWKS endpoint (RS256 or ES256 keys). Not set by the bundled Compose file |
+| `AUTH_ROLES_CLAIM` | `roles` | Where the token carries its roles: a claim name or a JSON Pointer such as `/realm_access/roles` |
 
-Authentication variables (`AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_JWKS_URL` or `AUTH_HMAC_SECRET`, `AUTH_ROLES_CLAIM`) arrive with milestone S1; see [security-design.md section 4.5](docs/security-design.md#45-configuration-fail-fast-at-startup).
+The API refuses to start, with a message that names the variable and never its value, if the issuer or audience is missing, if both or neither of `AUTH_JWKS_URL` and `AUTH_HMAC_SECRET` is set, if the secret is shorter than 32 bytes, or if the JWKS URL is not `https`. Details: [security-design.md section 4.5](docs/security-design.md#45-configuration-fail-fast-at-startup).
 
 ### Running the service
 
@@ -202,14 +211,28 @@ Authentication variables (`AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_JWKS_URL` or `AU
 
 ```bash
 docker compose up -d --build
-curl localhost:8080/v1/health                    # {"status":"UP"}
-curl localhost:8080/v1/openapi.yaml              # the contract
+curl localhost:8080/v1/health                    # {"status":"UP"}  (no token needed)
+curl localhost:8080/v1/openapi.yaml              # the contract     (no token needed)
 ```
 
-**In memory, without Docker** (needs JDK 21 and Maven):
+Every other route needs a bearer token. Mint development tokens with `DevTokenCli`, which reads the same `AUTH_*` settings as the service (so run it through the `api` service definition):
+
+```bash
+# usage: DevTokenCli <subject> <ROLE[,ROLE]> [ttlMinutes=60]   (roles: LEARNER, REGISTRAR, ADMIN)
+mint() { docker compose run --rm -T --no-deps --entrypoint java api \
+           -cp /app/app.jar com.assessment.waitlist.security.DevTokenCli "$@"; }
+ADMIN=$(mint admin1 ADMIN)
+REGISTRAR=$(mint reg1 REGISTRAR)
+ADA=$(mint ada LEARNER)           # the token subject is the learner id
+```
+
+The token is the only thing the tool prints. It is signed with `AUTH_HMAC_SECRET`, expires after the given minutes (default 60, at most 1440), and is for local development only. With a JDK on the host you can run the same class straight from the jar: `AUTH_ISSUER=... AUTH_AUDIENCE=... AUTH_HMAC_SECRET=... java -cp target/course-waitlist.jar com.assessment.waitlist.security.DevTokenCli ada LEARNER`.
+
+**In memory, without Docker** (needs JDK 21 and Maven; the auth variables are still required):
 
 ```bash
 mvn -q -DskipTests package
+export AUTH_ISSUER=http://localhost/waitlist-dev AUTH_AUDIENCE=waitlist-api AUTH_HMAC_SECRET="$(openssl rand -base64 48)"
 CAPACITY=2 PREREQUISITES=CS101 java -jar target/course-waitlist.jar
 ```
 
@@ -226,26 +249,45 @@ Stop the stack with `docker compose down`. **Do not add `-v`** unless you mean t
 
 ## Usage examples
 
-The responses below are from a real run against `docker compose up` with the defaults (`CS201`, capacity 30, prerequisite `CS101`). The API has **no authentication yet** (milestone S1 adds bearer tokens to every call except health and the contract).
+The examples run against `docker compose up` with the defaults (`CS201`, capacity 30, prerequisite `CS101`), after you have minted the `$ADMIN`, `$REGISTRAR` and `$ADA` tokens (see [Running the service](#running-the-service)). Every call except health and the contract sends `Authorization: Bearer <token>`. Who may do what:
 
-**Register learners** (a setup endpoint; admin-only once S1 lands):
+| Call | LEARNER | REGISTRAR | ADMIN |
+|---|---|---|---|
+| `GET /v1/offering` | 403 | yes | yes |
+| `PUT` or `DELETE /v1/offering/enrollments/{id}` | own id only | any id | any id |
+| `PUT /v1/learners/{id}` | 403 | 403 | yes |
+
+No token or a bad one gets 401 with `WWW-Authenticate: Bearer`; a valid token without the right role or target gets 403. Errors are `application/problem+json`.
+
+**Without a token** only the public routes work:
 
 ```bash
-curl -X PUT "localhost:8080/v1/learners/ada?completedCourses=CS101"
+curl -i localhost:8080/v1/health
+# 200 {"status":"UP"}
+curl -i localhost:8080/v1/offering
+# 401 WWW-Authenticate: Bearer ...
+```
+
+**Register learners** (a setup endpoint; admin only):
+
+```bash
+curl -X PUT -H "Authorization: Bearer $ADMIN" "localhost:8080/v1/learners/ada?completedCourses=CS101"
 # 200 {"learnerId":"ada","completedCourses":["CS101"]}
-curl -X PUT "localhost:8080/v1/learners/lin"
+curl -X PUT -H "Authorization: Bearer $ADMIN" "localhost:8080/v1/learners/lin"
 # 200 {"learnerId":"lin","completedCourses":[]}
 ```
 
-**Enroll, and the duplicate and prerequisite cases:**
+**Enroll, and the duplicate and prerequisite cases** (a learner token acts on its own id; a registrar token on any id):
 
 ```bash
-curl -X PUT localhost:8080/v1/offering/enrollments/ada
+curl -X PUT -H "Authorization: Bearer $ADA" localhost:8080/v1/offering/enrollments/ada
 # 201 {"status":"ENROLLED","learnerId":"ada","waitlistPosition":null,"missingPrerequisites":[],"reason":"Enrolled."}
-curl -X PUT localhost:8080/v1/offering/enrollments/ada
+curl -X PUT -H "Authorization: Bearer $ADA" localhost:8080/v1/offering/enrollments/ada
 # 409 {"status":"ALREADY_ENROLLED", ... ,"reason":"Learner is already enrolled."}
-curl -X PUT localhost:8080/v1/offering/enrollments/lin
+curl -X PUT -H "Authorization: Bearer $REGISTRAR" localhost:8080/v1/offering/enrollments/lin
 # 422 {"status":"PREREQUISITE_NOT_MET","learnerId":"lin", ... ,"missingPrerequisites":["CS101"], ...}
+curl -X PUT -H "Authorization: Bearer $ADA" localhost:8080/v1/offering/enrollments/lin
+# 403 (a learner cannot act for someone else)
 ```
 
 When the offering is full, an eligible learner gets `202 {"status":"WAITLISTED","waitlistPosition":1, ...}`.
@@ -253,16 +295,18 @@ When the offering is full, an eligible learner gets `202 {"status":"WAITLISTED",
 **Read the offering:**
 
 ```bash
-curl localhost:8080/v1/offering
+curl -H "Authorization: Bearer $ADA" localhost:8080/v1/offering
+# 403 (learners cannot read the whole offering)
+curl -H "Authorization: Bearer $REGISTRAR" localhost:8080/v1/offering
 # 200 {"offeringId":"CS201","capacity":30,"availableSeats":29,"enrolledIds":["ada"],"waitlistIds":[]}
 ```
 
 **Drop** (promotes the earliest eligible waitlisted learner, if there is one):
 
 ```bash
-curl -X DELETE localhost:8080/v1/offering/enrollments/ada
+curl -X DELETE -H "Authorization: Bearer $ADA" localhost:8080/v1/offering/enrollments/ada
 # 200 {"status":"DROPPED","learnerId":"ada","promotedLearnerId":null,"skippedLearnerIds":[],"reason":"Dropped; no eligible waitlisted learner to promote."}
-curl -X DELETE localhost:8080/v1/offering/enrollments/ada
+curl -X DELETE -H "Authorization: Bearer $ADA" localhost:8080/v1/offering/enrollments/ada
 # 404 {"status":"NOT_ENROLLED", ... ,"reason":"Learner is neither enrolled nor waitlisted."}
 ```
 
@@ -356,7 +400,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 
 **Known issues**
 
-- **No authentication yet.** Anyone who can reach the port can enroll or drop anyone, and `PUT /v1/learners/{id}` is an open setup endpoint. Do not expose it beyond your machine until S1 is merged.
+- **Development tokens only.** The Compose stack uses a shared HS256 secret from `.env` and `DevTokenCli` mints tokens from it. Production must use `AUTH_JWKS_URL` with a real identity provider (owner action O1) and never set `AUTH_HMAC_SECRET`.
 - `GET /v1/offering` returns the full lists, unbounded, until H2-01.
 - A learner who becomes eligible while waitlisted is only reconsidered at the next drop (there is no eligibility-change event).
 - Promotion scans the waitlist linearly. One lock or row lock per offering serializes its operations: correct, but a hot offering is a single queue.

@@ -25,6 +25,11 @@ services:
       OFFERING_ID: ${OFFERING_ID:-CS201}
       CAPACITY: ${CAPACITY:-30}
       PREREQUISITES: ${PREREQUISITES:-CS101}
+      # Development authentication (HS256). Production uses AUTH_JWKS_URL instead (security-design 4.5).
+      AUTH_ISSUER: ${AUTH_ISSUER:?set AUTH_ISSUER in .env (see .env.example)}
+      AUTH_AUDIENCE: ${AUTH_AUDIENCE:?set AUTH_AUDIENCE in .env (see .env.example)}
+      AUTH_HMAC_SECRET: ${AUTH_HMAC_SECRET:?set AUTH_HMAC_SECRET in .env (see .env.example)}
+      AUTH_ROLES_CLAIM: ${AUTH_ROLES_CLAIM:-roles}
     ports:
       - "8080:8080"
 
