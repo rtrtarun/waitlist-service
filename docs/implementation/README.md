@@ -86,7 +86,14 @@ Runs after the cut line in submission.md section 5 (S1-01 to S1-09, T-01 to T-08
 | SUB-04 | **Tag and package.** README first section states the scope departures and reviewer reading order (submission.md section 4); tag `submission-v1`; create the archive with `git archive --format=zip -o course-waitlist-submission.zip submission-v1` (tracked files only, so no `.env` or `target/`) | `README.md`, tag, zip outside the repo | Zip unpacks, `docker compose --profile test run --rm tests` passes from the unpacked copy | Routine, S | SUB-03 |
 
 ## 5. How to hand a task to an implementer
-Give the implementer one task ID at a time (or two from the same milestone touching the same files).
+Give each implementer one task ID (or two from the same milestone touching the same files).
+
+**Parallel waves (owner decision, 2026-12-12).** Tasks whose dependencies are done and whose file lists do not overlap run at the same time. Each runs in its own git worktree on branch `task/<ID>`. In a wave:
+- implementers do not edit `docs/ai-use-log.md` or sections 7 and 8 of this file; they put that content in their report;
+- they create their own `.env` from `.env.example` with a random password;
+- they skip the smoke call (port 8080 is shared).
+
+The lead merges each branch into the milestone branch, then writes the log, progress and departures, and runs the full `verify` (smoke call included) on the merged result.
 
 Brief template:
 ```text

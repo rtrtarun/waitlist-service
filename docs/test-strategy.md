@@ -65,7 +65,7 @@ Concurrency is not a separate level. It is proven at three depths: the shared su
 | `HttpStatusMapper` | Parameterized over **every** `EnrollStatus` and `DropStatus` value against the table in architecture.md, so a new enum value without a mapping fails |
 | `Json` | Escapes quote, backslash, every character U+0000 to U+001F and a non-BMP character; ids `a"b`, `a\b`, `a\nb` give valid JSON. Exact expected strings, no JSON library needed |
 | Path decoding | `decode` made package-private for the test: `+` stays literal, `a%2Fb` gives `a/b`, `%FF` gives U+FFFD, `%20a` keeps the space |
-| Configuration | Move environment parsing from `WaitlistApiApplication` into a record `AppConfig.fromEnv(Map<String,String>)` with no behaviour change. Tests: defaults; each invalid variable (`PORT`, `CAPACITY`, `DB_POOL_SIZE`, empty `OFFERING_ID`) fails with a message that names the variable and does **not** contain the value; `PREREQUISITES` with spaces, empty items and duplicates |
+| Configuration | Move environment parsing from `WaitlistApiApplication` into a record `AppConfig.fromEnv(Map<String,String>)` with no behaviour change. Tests: defaults; each invalid variable (`PORT`, `CAPACITY`, `DB_POOL_SIZE`, whitespace-padded `OFFERING_ID`; a blank variable means unset and takes its default, as before) fails with a message that names the variable and does **not** contain the value; `PREREQUISITES` with spaces, empty items and duplicates |
 | `WaitlistDemoCli` | Runs `main` with captured stdout: no exception, prints an enrollment, a waitlist placement and a promotion |
 
 ### 6.2 Property and model-based (T-03)

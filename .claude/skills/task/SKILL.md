@@ -8,7 +8,7 @@ Task: $ARGUMENTS
 
 1. Find the task row in `docs/implementation/README.md` section 4. If there is no such row, say so and ask what to build. Note its level (Routine, Careful, Owner) and its "After" column.
 2. Stop and ask the user if the level is Owner, if an "After" task is not done (section 7), or if the task depends on an open owner action in section 2.
-3. Create or confirm a local branch for the milestone, for example `feature/s1-auth`. No worktrees; one agent at a time in the main checkout.
+3. Create or confirm the milestone branch, for example `feature/s1-auth`. Independent tasks may run as a parallel wave, each in its own worktree on `task/<ID>` (implementation README section 5); otherwise one agent at a time in the main checkout.
 4. Dispatch the `implementer` agent with the brief from section 5, naming this task ID. For a Careful task, dispatch it with a stronger model and add the Careful line from section 5.
 5. When it reports back, run the `verify` skill yourself. Do not trust a reported pass without seeing the output.
 6. For a Careful task, have the `reviewer` agent check the change. Fix or record every finding.
