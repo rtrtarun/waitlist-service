@@ -7,6 +7,10 @@ COPY src ./src
 RUN mvn -q -B -DskipTests package
 
 FROM eclipse-temurin:21-jre
+# Pick up OS security fixes the base image has not rebuilt yet (the Trivy gate failed on a HIGH glibc CVE with a fix available).
+RUN apt-get update \
+    && apt-get -y --no-install-recommends upgrade \
+    && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --no-create-home waitlist
 WORKDIR /app
 COPY --from=build /build/target/course-waitlist.jar app.jar
