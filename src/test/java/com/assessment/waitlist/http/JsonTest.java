@@ -64,7 +64,8 @@ class JsonTest {
     @Test
     void emptyArrayAndErrorShape() {
         assertEquals("[]", Json.array(List.of()));
-        assertEquals("{\"error\":{\"code\":\"C\",\"message\":\"m\\\"x\"}}", Json.error("C", "m\"x"));
+        assertEquals("{\"type\":\"urn:waitlist:problem:bad-request\",\"title\":\"T\",\"status\":400,"
+                + "\"detail\":\"m\\\"x\",\"code\":\"BAD_REQUEST\"}", Json.problem(400, "T", "BAD_REQUEST", "m\"x"));
     }
 
     @Test

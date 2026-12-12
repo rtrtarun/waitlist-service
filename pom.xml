@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.assessment</groupId>
   <artifactId>course-waitlist</artifactId>
-  <version>1.0.0</version>
+  <version>0.1.0</version>
   <packaging>jar</packaging>
 
   <properties>
@@ -15,6 +15,19 @@
     <junit.version>5.14.4</junit.version>
     <jqwik.version>1.10.2</jqwik.version>
   </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <!-- Aligns the Jackson modules that the test-only contract validator pulls in at mixed versions (T-05). -->
+      <dependency>
+        <groupId>com.fasterxml.jackson</groupId>
+        <artifactId>jackson-bom</artifactId>
+        <version>2.21.1</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
 
   <dependencies>
     <dependency>
@@ -30,7 +43,7 @@
     <dependency>
       <groupId>com.nimbusds</groupId>
       <artifactId>nimbus-jose-jwt</artifactId>
-      <version>9.40</version>
+      <version>10.11.1</version>
     </dependency>
     <dependency>
       <groupId>org.slf4j</groupId>
@@ -48,6 +61,12 @@
       <groupId>net.jqwik</groupId>
       <artifactId>jqwik</artifactId>
       <version>${jqwik.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>com.atlassian.oai</groupId>
+      <artifactId>swagger-request-validator-core</artifactId>
+      <version>2.46.1</version>
       <scope>test</scope>
     </dependency>
   </dependencies>

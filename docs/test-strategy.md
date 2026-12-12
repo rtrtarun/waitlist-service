@@ -81,7 +81,7 @@ Concurrency is not a separate level. It is proven at three depths: the shared su
 | Test | Proves |
 |---|---|
 | Restart persistence | Service A builds state (3 enrolled, 2 waitlisted); close its pool; a new pool and service B see the identical snapshot, and a drop through B promotes the first eligible waitlisted learner |
-| Definition drift | Stored offering with capacity 3, then start with capacity 4 (and separately with different prerequisites): startup fails with `OfferingStoreException`; the message names the offering, not the database credentials |
+| Definition drift | Stored offering with capacity 3, then start with capacity 4 (and separately with different prerequisites): startup fails with `IllegalStateException` (a configuration error, not a persistence failure, so not `OfferingStoreException`); the message names the offering, not the database credentials |
 | Migration | `Database.migrate` twice is a no-op the second time; four threads migrating at once all succeed (advisory lock) |
 | Two instances, enroll burst | Two pools and two service objects over one database; 20 threads alternate between them for 5 seats: exactly 5 enrolled, unique waitlist positions 1 to 15 |
 | Two instances, mixed burst | Concurrent enrolls and drops split across both instances: invariants hold and no seat is left open while an eligible learner waits (reuse the existing assertion) |
