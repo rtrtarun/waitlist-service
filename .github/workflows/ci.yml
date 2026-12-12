@@ -197,14 +197,11 @@ jobs:
       # In memory: no DATABASE_URL.
       - name: Start container
         run: |
-          # S1-07: once the image requires authentication, generate a throwaway
-          # HMAC key here and pass the auth variables by name (never echo values):
-          #   key="$(openssl rand -base64 48)"
-          #   echo "::add-mask::${key}"
-          #   export AUTH_HMAC_SECRET="${key}" AUTH_ISSUER=waitlist-ci AUTH_AUDIENCE=waitlist-api
-          # and add to the docker run line below:
-          #   -e AUTH_ISSUER -e AUTH_AUDIENCE -e AUTH_HMAC_SECRET
-          docker run -d --name waitlist-ci -p 8080:8080 waitlist:ci >/dev/null
+          # The image requires authentication: a throwaway HMAC key, masked and
+          # passed by name, never echoed. The smoke test calls public routes only.
+          key="$(openssl rand -base64 48)"
+          echo "::add-mask::${key}"
+          AUTH_HMAC_SECRET="${key}" AUTH_ISSUER=waitlist-ci AUTH_AUDIENCE=waitlist-api             docker run -d --name waitlist-ci -p 8080:8080             -e AUTH_ISSUER -e AUTH_AUDIENCE -e AUTH_HMAC_SECRET             waitlist:ci >/dev/null
 
       - name: Smoke test
         run: |

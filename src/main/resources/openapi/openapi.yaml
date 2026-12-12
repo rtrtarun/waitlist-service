@@ -12,11 +12,24 @@ info:
 
     Error media types: domain outcomes (EnrollResult and DropResult, including their 400, 404, 409
     and 422) are application/json and clients read the body status field. Every other error (learner
-    setup validation 400, unknown path 404, 405 with an Allow header, 500) is RFC 9457
+    setup validation 400, 401 with a WWW-Authenticate header, 403, unknown path 404, 405 with an Allow header, 500) is RFC 9457
     application/problem+json with the Problem schema. A malformed request URI (for example a bad
     percent-escape) can receive a plain-HTML 400 from the server itself, before the application runs.
+
+    Authentication: every operation except GET /v1/health and GET /v1/openapi.yaml requires an
+    `Authorization: Bearer <token>` header; without a valid token the response is 401 with a
+    WWW-Authenticate header, and an authenticated caller who lacks permission gets 403. Roles come from
+    the token (LEARNER, REGISTRAR, ADMIN; see the Role schema) and each operation lists the roles allowed
+    to call it. A LEARNER may enroll or drop only their own learnerId (the token subject); REGISTRAR and
+    ADMIN may do so for any learner.
+
+    Breaking change: earlier releases of this API required no authentication. Existing callers that send
+    no bearer token now receive 401 and must obtain a token before calling any operation except
+    GET /v1/health and GET /v1/openapi.yaml.
 servers:
   - url: http://localhost:8080
+security:
+  - bearerAuth: []
 tags:
   - name: Enrollment
   - name: Offering
@@ -29,6 +42,7 @@ paths:
       tags: [Offering]
       operationId: getOffering
       summary: Point-in-time snapshot of enrolled learners, waitlist and free seats
+      description: 'Roles: REGISTRAR, ADMIN. A LEARNER receives 403.'
       responses:
         '200':
           description: Snapshot
@@ -36,6 +50,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OfferingSnapshot'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /v1/offering/enrollments/{learnerId}:
     parameters:
       - $ref: '#/components/parameters/LearnerId'
@@ -45,6 +63,8 @@ paths:
       summary: Enroll the learner, or join the FIFO waitlist when the offering is full
       description: >
         Not idempotent in status terms: a repeat request returns 409 and creates no duplicate record.
+
+        Roles: LEARNER (own learnerId only; any other id is 403), REGISTRAR, ADMIN.
       responses:
         '201':
           description: ENROLLED
@@ -82,12 +102,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EnrollResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
     delete:
       tags: [Enrollment]
       operationId: drop
       summary: Drop an enrolled learner (promotes the earliest eligible waitlisted learner) or leave the waitlist
+      description: 'Roles: LEARNER (own learnerId only; any other id is 403), REGISTRAR, ADMIN.'
       responses:
         '200':
           description: DROPPED (promotedLearnerId may be null) or REMOVED_FROM_WAITLIST
@@ -107,6 +132,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DropResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
   /v1/learners/{learnerId}:
@@ -116,6 +145,7 @@ paths:
       tags: [Learners]
       operationId: putLearner
       summary: Register or replace a learner's completed courses (setup/test support)
+      description: 'Roles: ADMIN. LEARNER and REGISTRAR receive 403.'
       parameters:
         - name: completedCourses
           in: query
@@ -133,6 +163,10 @@ paths:
                 $ref: '#/components/schemas/Learner'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
   /v1/health:
@@ -140,6 +174,8 @@ paths:
       tags: [Ops]
       operationId: health
       summary: Liveness probe
+      description: 'Public: no token required.'
+      security: []
       responses:
         '200':
           description: Service is up
@@ -157,6 +193,8 @@ paths:
       tags: [Ops]
       operationId: getContract
       summary: This contract
+      description: 'Public: no token required.'
+      security: []
       responses:
         '200':
           description: OpenAPI document
@@ -165,6 +203,11 @@ paths:
               schema:
                 type: string
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
   parameters:
     LearnerId:
       name: learnerId
@@ -174,6 +217,23 @@ components:
       schema:
         type: string
   responses:
+    Unauthorized:
+      description: Missing or invalid bearer token (problem details, code UNAUTHORIZED; fixed detail text, never the reason)
+      headers:
+        WWW-Authenticate:
+          description: Bearer realm="waitlist"; adds error="invalid_token" when a token was presented and rejected.
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: Authenticated but not allowed (problem details, code FORBIDDEN; fixed detail text)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     BadRequest:
       description: Invalid input (problem details, code BAD_REQUEST)
       content:
@@ -187,6 +247,13 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    Role:
+      type: string
+      description: A role carried in the bearer token. A principal's permissions are the union over its roles.
+      enum:
+        - LEARNER
+        - REGISTRAR
+        - ADMIN
     EnrollStatus:
       type: string
       enum:
