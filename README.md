@@ -1,41 +1,358 @@
-# Course Waitlist (single offering)
+# Course Waitlist Service
 
-Java 21, Maven, JUnit 5. No Spring, no database, no UI. In-memory store.
+![Java](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)
+![Maven](https://img.shields.io/badge/Maven-3.9-C71A36?logo=apachemaven&logoColor=white)
+![JUnit](https://img.shields.io/badge/JUnit-5-25A162?logo=junit5&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![OpenAPI](https://img.shields.io/badge/OpenAPI-3.0.3-6BA539?logo=openapiinitiative&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 
-## Quick start with Docker (API + PostgreSQL)
-```bash
-cp .env.example .env              # set POSTGRES_PASSWORD
-docker compose up -d --build      # API on http://localhost:8080, contract at /v1/openapi.yaml
-curl -X PUT "localhost:8080/v1/learners/a?completedCourses=CS101"
-curl -X PUT localhost:8080/v1/offering/enrollments/a
-curl localhost:8080/v1/offering
+> **A seat is either taken, waiting, or free, never two of those at once.** This service runs enrollment for one course offering: it enforces capacity and prerequisites, keeps a fair first-come waitlist, and promotes the earliest eligible learner the moment a seat opens, safely under concurrent requests.
+
+Status (2026-12-12): the **domain core, HTTP API, PostgreSQL store and Docker packaging are complete and verified** (55 tests, 0 failures, 0 skipped, in Docker). **Authentication and role-based authorization** are designed in full ([security design](docs/security-design.md)) and being built task by task (milestone S1: S1-01 done). A **layered test suite** is designed in [test-strategy.md](docs/test-strategy.md) and being built (milestone T: T-01 done). [What is done and what is next](docs/implementation/README.md#7-progress) is written down, not hidden.
+
+> **For assessors.** This repository answers the Course Waitlist assessment (brief in [docs/01-problem-statement.md](docs/01-problem-statement.md)). The scoped feature, the in-memory core and its tests meet every acceptance criterion on their own. PostgreSQL, Docker and the planned identity layer go beyond the brief's boundaries. They are declared, with reasons, in [submission.md section 4](docs/submission.md#4-scope-boundaries-where-this-build-goes-beyond-the-brief). Suggested reading order:
+> 1. [design-spec.md](docs/design-spec.md)
+> 2. [CourseOfferingServiceTest](src/test/java/com/assessment/waitlist/service/CourseOfferingServiceTest.java)
+> 3. [InMemoryCourseOfferingService](src/main/java/com/assessment/waitlist/service/InMemoryCourseOfferingService.java)
+> 4. [ai-use-log.md](docs/ai-use-log.md)
+> 5. Everything else.
+
+---
+
+## Table of contents
+
+1. [About the project](#about-the-project)
+2. [Key features](#key-features)
+3. [Tech stack](#tech-stack)
+4. [Project structure](#project-structure)
+5. [Getting started](#getting-started)
+6. [Usage examples](#usage-examples)
+7. [Testing](#testing)
+8. [Documentation map](#documentation-map)
+9. [Roadmap and known issues](#roadmap-and-known-issues)
+10. [Contributing](#contributing)
+11. [Acknowledgements](#acknowledgements)
+
+---
+
+## About the project
+
+### What it does
+
+A course offering has a capacity and a set of prerequisite courses. Learners ask to enroll:
+- If they meet every prerequisite and a seat is free, they are **enrolled**.
+- If they are eligible but the course is full, they join the **waitlist** and are told their position.
+- If they are not eligible, they are **rejected** with the missing courses listed.
+
+When an enrolled learner drops, the seat goes to the **earliest waitlisted learner who is still eligible**, in the same atomic step.
+
+```mermaid
+flowchart LR
+    C["Client<br/>(curl, app, CLI)"] --> H["HTTP adapter<br/>JDK HttpServer, /v1/*<br/>parse, call one method, encode"]
+    H --> S{"CourseOfferingService"}
+    S --> M["In-memory store<br/>one ReentrantLock per offering"]
+    S --> P["PostgreSQL store<br/>one transaction,<br/>SELECT ... FOR UPDATE on the offering row"]
+    M --> D["LearnerDirectory<br/>(completed courses, read live)"]
+    P --> D
+    P --> DB[("PostgreSQL 16<br/>registrations")]
 ```
-Run all tests (incl. PostgreSQL) in containers: `docker compose --profile test run --rm tests`.
-Without `DATABASE_URL` the API uses the in-memory store. Architecture: `docs/architecture.md`.
 
-## Local setup (no Docker)
-Install JDK 21 and Maven 3.9+, then verify: `java -version`, `mvn -v`. PostgreSQL tests are skipped unless `TEST_DATABASE_URL` is set.
+**The rules that never bend:**
+- Enrolled never exceeds capacity.
+- A learner holds at most one place.
+- The waitlist is strictly first come, first served.
+- A drop and its promotion happen together or not at all.
+- A failed operation changes nothing.
 
-## Run
-- Tests: `mvn test`
-- Demo: `mvn -q compile` then `java -cp target/classes com.assessment.waitlist.cli.WaitlistDemoCli`
+Both stores pass the same 20-test behavioural suite, including concurrency tests that race 20 threads for 5 seats.
 
-## Policy (assumptions)
-- Prerequisite: learner must have completed ALL offering prerequisites, evaluated live via `LearnerDirectory` at enroll and at promotion.
-- Ineligible learner tries to enroll/join: rejected (`PREREQUISITE_NOT_MET`), never waitlisted.
-- Ineligible learner at queue front at promotion time (eligibility changed): skipped, retains position; next eligible is promoted.
-- Waitlisted learner dropping: `REMOVED_FROM_WAITLIST`, no promotion. Re-enroll goes to the tail.
-- Domain failures return status codes; only invalid config/learner construction throws.
+### Policy decisions (the brief left these open)
 
-## Docs
-`docs/` contains the problem, guide, tooling plan, architecture contract; design spec and AI log are tracked in `docs/design-spec.md` and `docs/ai-use-log.md`.
+| Situation | Decision |
+|---|---|
+| What "eligible" means | Every prerequisite completed, checked **live** at enroll time and again at promotion time |
+| Ineligible learner tries to enroll | Rejected (`PREREQUISITE_NOT_MET`) with the missing courses; never waitlisted |
+| Learner at the front of the waitlist is no longer eligible when a seat opens | **Skipped but keeps their place**; the next eligible learner is promoted |
+| Waitlisted learner drops | `REMOVED_FROM_WAITLIST`; nobody is promoted (no seat opened). Re-enrolling goes to the back |
+| Invalid id, unknown learner, repeated drop | A clear status (`INVALID_REQUEST`, `LEARNER_NOT_FOUND`, `NOT_ENROLLED`), never an exception, never a state change |
 
-## Limitations and follow-up risks
-- In-memory mode loses state on restart; use the PostgreSQL mode (Docker Compose) for persistence.
-- One coarse lock per offering; fine here, a bottleneck at scale (would need DB transactions / row locks).
-- Promotion scans the waitlist linearly (O(n)).
-- No event when a waitlisted learner becomes eligible; they are only considered at the next drop.
-- Learner IDs must be pre-trimmed; no identity integration.
-- A directory failure for one waitlisted candidate during promotion is logged (System.Logger, WARNING) and treated as ineligible-for-now; failures during enroll propagate with no state change.
-- The HTTP API has no authentication and `PUT /v1/learners/{id}` is an open setup endpoint; put it behind a gateway or remove it before real use.
-- Schema migration is a single create-if-not-exists script (no versioned migrations).
+Reasons and alternatives are in [design-spec.md](docs/design-spec.md).
+
+---
+
+## Key features
+
+**Domain**
+- Capacity, all-of prerequisites, FIFO waitlist with positions, skip-and-retain promotion.
+- Results are records with a status enum. Domain failures never throw, and invalid input leaves state untouched.
+- Immutable snapshots with defensive copies; ids are validated before any lock or query.
+
+**API**
+- Versioned REST endpoints under `/v1`. The **OpenAPI 3.0.3 contract** is served at `/v1/openapi.yaml`, and a test keeps it in step with the code.
+- One status code per outcome: 201 enrolled, 202 waitlisted, 409 duplicate, 422 prerequisites missing, 404 unknown, 400 invalid.
+- Virtual-thread executor, request body limit, and decoding where `+` in a path stays a literal `+`.
+
+**Persistence**
+- PostgreSQL through JDBC and HikariCP. Each operation is one transaction holding a row lock on the offering, so drop and promotion are atomic across API instances.
+- An idempotent schema migration runs at start-up under an advisory lock.
+- The service refuses to start if the stored offering definition differs from its configuration.
+- Without `DATABASE_URL` it runs fully in memory.
+
+**Security** (designed; being implemented in milestone S1)
+- OAuth2 bearer JWTs: JWKS (RS256 or ES256, https only) in production, HS256 dev tokens locally.
+- Roles LEARNER, REGISTRAR and ADMIN, mapped to four permissions. A learner may act only on their own id (`sub`).
+- Errors use RFC 9457 `application/problem+json`. Default deny, and log lines are sanitized against injection.
+
+**Operate**
+- Multi-stage Docker image that runs as a non-root user.
+- Compose stack (API and PostgreSQL), plus an isolated, throwaway test database.
+- Configuration comes from environment variables only. There is a liveness endpoint, and a readiness probe is planned (H2-02).
+
+---
+
+## Tech stack
+
+| Area | Technology |
+|---|---|
+| Language | Java 21 (records, `SequencedSet`, virtual threads) |
+| HTTP | JDK `com.sun.net.httpserver` (no framework) |
+| Persistence | PostgreSQL 16, JDBC (driver 42.7.3), HikariCP 5.1.0 |
+| Security (in progress) | `nimbus-jose-jwt` 9.40 |
+| Contract | OpenAPI 3.0.3, hand-written and contract-tested |
+| Build | Maven 3.9, shaded runnable jar |
+| Tests | JUnit 5, JaCoCo coverage; jqwik, ArchUnit, a request validator and PIT are planned ([test strategy](docs/test-strategy.md)) |
+| Ops | Docker, Docker Compose |
+
+No Spring, no ORM and no UI, by design. Owner action O3 records the option of a later Spring Boot conversion ([production architecture](docs/production-architecture.md)).
+
+---
+
+## Project structure
+
+```text
+.
+├── src/main/java/com/assessment/waitlist/
+│   ├── api/            Interfaces: CourseOfferingService, LearnerDirectory, LearnerRegistry
+│   ├── model/          Records and enums: OfferingConfig, Learner, EnrollResult, DropResult, OfferingSnapshot
+│   ├── service/        In-memory store (the reference implementation)
+│   ├── persistence/    PostgreSQL store, connection pool, migration
+│   ├── security/       Roles, permissions, principal, access policy (milestone S1)
+│   ├── http/           HTTP server, status mapping, JSON, application entry point
+│   └── cli/            A runnable demo of the whole flow
+├── src/main/resources/
+│   ├── openapi/openapi.yaml   The HTTP contract
+│   └── db/schema.sql          The PostgreSQL schema
+├── src/test/java/...          Shared behavioural suite, both store tests, HTTP and contract tests, security tests
+├── docs/                      Problem, design, architecture, security, tests, submission, AI use log
+├── .claude/                   The AI workflow used to build this (skills and agents)
+├── Dockerfile
+├── docker-compose.yml         db + api; profile "test" adds testdb + tests
+└── pom.xml
+```
+
+Handlers in `http` only parse, call one service method and encode. All domain policy lives in the two `CourseOfferingService` implementations; SQL lives only in `persistence`.
+
+---
+
+## Getting started
+
+### Prerequisites
+
+| Need | For | Version |
+|---|---|---|
+| Docker and Docker Compose | Running the API with PostgreSQL, and running every test without a local JDK | Recent |
+| JDK and Maven (optional) | Building and testing without Docker | JDK 21, Maven 3.9+ |
+| curl | The usage examples | Any |
+
+### Install
+
+```bash
+git clone https://github.com/rtrtarun/waitlist-service.git
+cd waitlist-service
+cp .env.example .env        # then set POSTGRES_PASSWORD to a value of your own
+```
+
+### Configure
+
+The service reads **environment variables** only. Docker Compose sets them from `.env`.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OFFERING_ID` | `CS201` | The offering this instance serves |
+| `CAPACITY` | `30` | Seats (must be at least 1) |
+| `PREREQUISITES` | none | Comma-separated course ids, for example `CS101,MATH101` |
+| `DATABASE_URL` | unset | JDBC URL. Unset means the in-memory store (state is lost on restart) |
+| `DB_USER`, `DB_PASSWORD` | `waitlist`, none | Database credentials |
+| `DB_POOL_SIZE` | `10` | HikariCP pool size |
+| `PORT` | `8080` | Listen port |
+| `BIND_ADDRESS` | loopback | Set to `0.0.0.0` in containers (the image does this) |
+| `POSTGRES_PASSWORD` | none | Compose only: password for the bundled PostgreSQL |
+
+Authentication variables (`AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_JWKS_URL` or `AUTH_HMAC_SECRET`, `AUTH_ROLES_CLAIM`) arrive with milestone S1; see [security-design.md section 4.5](docs/security-design.md#45-configuration-fail-fast-at-startup).
+
+### Running the service
+
+**With PostgreSQL (Docker):**
+
+```bash
+docker compose up -d --build
+curl localhost:8080/v1/health                    # {"status":"UP"}
+curl localhost:8080/v1/openapi.yaml              # the contract
+```
+
+**In memory, without Docker** (needs JDK 21 and Maven):
+
+```bash
+mvn -q -DskipTests package
+CAPACITY=2 PREREQUISITES=CS101 java -jar target/course-waitlist.jar
+```
+
+**The demo CLI** (prints a full enroll, waitlist and promotion run):
+
+```bash
+mvn -q compile
+java -cp target/classes com.assessment.waitlist.cli.WaitlistDemoCli
+```
+
+Stop the stack with `docker compose down`. **Do not add `-v`** unless you mean to delete the database volume.
+
+---
+
+## Usage examples
+
+The responses below are from a real run against `docker compose up` with the defaults (`CS201`, capacity 30, prerequisite `CS101`). The API has **no authentication yet** (milestone S1 adds bearer tokens to every call except health and the contract).
+
+**Register learners** (a setup endpoint; admin-only once S1 lands):
+
+```bash
+curl -X PUT "localhost:8080/v1/learners/ada?completedCourses=CS101"
+# 200 {"learnerId":"ada","completedCourses":["CS101"]}
+curl -X PUT "localhost:8080/v1/learners/lin"
+# 200 {"learnerId":"lin","completedCourses":[]}
+```
+
+**Enroll, and the duplicate and prerequisite cases:**
+
+```bash
+curl -X PUT localhost:8080/v1/offering/enrollments/ada
+# 201 {"status":"ENROLLED","learnerId":"ada","waitlistPosition":null,"missingPrerequisites":[],"reason":"Enrolled."}
+curl -X PUT localhost:8080/v1/offering/enrollments/ada
+# 409 {"status":"ALREADY_ENROLLED", ... ,"reason":"Learner is already enrolled."}
+curl -X PUT localhost:8080/v1/offering/enrollments/lin
+# 422 {"status":"PREREQUISITE_NOT_MET","learnerId":"lin", ... ,"missingPrerequisites":["CS101"], ...}
+```
+
+When the offering is full, an eligible learner gets `202 {"status":"WAITLISTED","waitlistPosition":1, ...}`.
+
+**Read the offering:**
+
+```bash
+curl localhost:8080/v1/offering
+# 200 {"offeringId":"CS201","capacity":30,"availableSeats":29,"enrolledIds":["ada"],"waitlistIds":[]}
+```
+
+**Drop** (promotes the earliest eligible waitlisted learner, if there is one):
+
+```bash
+curl -X DELETE localhost:8080/v1/offering/enrollments/ada
+# 200 {"status":"DROPPED","learnerId":"ada","promotedLearnerId":null,"skippedLearnerIds":[],"reason":"Dropped; no eligible waitlisted learner to promote."}
+curl -X DELETE localhost:8080/v1/offering/enrollments/ada
+# 404 {"status":"NOT_ENROLLED", ... ,"reason":"Learner is neither enrolled nor waitlisted."}
+```
+
+When someone was promoted, `promotedLearnerId` names them, and `skippedLearnerIds` lists any ineligible learners passed over (they keep their places).
+
+---
+
+## Testing
+
+There is no need for a local JDK: tests run in containers against a throwaway PostgreSQL that is separate from the app's database.
+
+```bash
+# Everything: unit, shared behavioural suite on both stores, PostgreSQL, HTTP and contract tests, coverage report
+docker compose --profile test run --rm tests
+docker compose --profile test stop testdb
+
+# With a local JDK (PostgreSQL tests need TEST_DATABASE_URL, TEST_DATABASE_USER, TEST_DATABASE_PASSWORD)
+mvn verify
+```
+
+What to expect, from the last run on 2026-12-12:
+
+| Suite | Tests |
+|---|---|
+| `InMemoryCourseOfferingServiceTest` (shared suite + directory-failure case) | 21 |
+| `PostgresCourseOfferingServiceTest` (same shared suite on PostgreSQL) | 20 |
+| `WaitlistHttpApiTest` (HTTP, including the OpenAPI contract test) | 5 |
+| `AccessPolicyTest` (RBAC and ownership) | 9 |
+| **Total** | **55, 0 failures, 0 skipped** |
+
+The coverage report is at `target/site/jacoco/index.html`: 84.0% of lines and 78.2% of branches. The gate at 85% and 75% arrives with T-08.
+
+**Planned in [test-strategy.md](docs/test-strategy.md)** (milestone T):
+- property-based tests against a reference model;
+- PostgreSQL restart, drift, migration and two-instance race tests;
+- validation of every response against the OpenAPI schema;
+- ArchUnit layering rules;
+- an end-to-end suite against the built image, with two API containers and a restart in the middle;
+- coverage and mutation gates.
+
+Every PDF acceptance criterion is traced to its tests in [submission.md](docs/submission.md#1-acceptance-criteria) and [test-strategy.md section 7](docs/test-strategy.md#7-traceability-pdf-acceptance-criteria-to-test-levels).
+
+---
+
+## Documentation map
+
+| I want to… | Read |
+|---|---|
+| Know the original problem | [Problem statement](docs/01-problem-statement.md), [Understanding guide](docs/02-understanding-guide.md) |
+| Understand the domain rules and why | [Design spec](docs/design-spec.md) |
+| See how the system is built | [Architecture](docs/architecture.md) |
+| See the authentication and authorization design | [Security design](docs/security-design.md) |
+| See how it is (and will be) tested | [Test strategy](docs/test-strategy.md) |
+| See what production would still need | [Production architecture](docs/production-architecture.md) |
+| Check the build against the assessment | [Submission readiness](docs/submission.md) |
+| Follow or pick up the work | [Implementation handbook](docs/implementation/README.md) (backlog, rules, progress, departures) |
+| See how AI was used, and how its output was checked | [AI use log](docs/ai-use-log.md) |
+| Call the API | [`openapi.yaml`](src/main/resources/openapi/openapi.yaml), also served at `/v1/openapi.yaml` |
+
+---
+
+## Roadmap and known issues
+
+**Next** (details in the [implementation handbook](docs/implementation/README.md#4-task-backlog)):
+
+1. **Test foundations**: unit gaps (T-02) and OpenAPI response validation (T-05), so the contract check guards the security work.
+2. **Authentication and authorization** (S1-02 to S1-09): JWT verification, problem+json errors, secured service, contract, HTTP tests, security review.
+3. **The rest of the test suite** (T-03, T-04, T-06, T-07, T-08, T-10): property, PostgreSQL integration, architecture, end-to-end, gates.
+4. **Hardening for submission**: paginated waitlist (H2-01), readiness probe (H2-02), Testcontainers (H2-06).
+5. **After submission**: metrics, JSON logs with request ids, Flyway, idempotency keys, database least privilege, performance figures.
+
+**Known issues**
+
+- **No authentication yet.** Anyone who can reach the port can enroll or drop anyone, and `PUT /v1/learners/{id}` is an open setup endpoint. Do not expose it beyond your machine until S1 is merged.
+- `GET /v1/offering` returns the full lists, unbounded, until H2-01.
+- A learner who becomes eligible while waitlisted is only reconsidered at the next drop (there is no eligibility-change event).
+- Promotion scans the waitlist linearly. One lock or row lock per offering serializes its operations: correct, but a hot offering is a single queue.
+- Learner ids may contain inner control characters (for example a newline). Logs will be sanitized (S1); whether ids should reject them is owner decision O6.
+- A malformed URL escape such as `%zz` gets a plain-HTML 400 from the JDK server itself, before application code runs (an accepted exception; see security-design 5.5).
+- The schema is one idempotent create script; versioned migrations (Flyway) come with H2-04.
+
+---
+
+## Contributing
+
+Work happens one task at a time from the [backlog](docs/implementation/README.md#4-task-backlog):
+
+1. Branch from `master` (`feature/<milestone>`).
+2. Follow the twelve rules in [section 6 of the handbook](docs/implementation/README.md#6-rules-apply-to-every-task). Domain behaviour must not change, and the shared suite must pass unchanged on both stores.
+3. Put new domain behaviour in the shared `CourseOfferingServiceTest`. Change `openapi.yaml` in the same commit as the route it describes.
+4. Run the full test command above. A skipped PostgreSQL test counts as a failure.
+5. Use Conventional Commits. Record intentional departures from a design in handbook section 8, and AI-assisted work in the [AI use log](docs/ai-use-log.md).
+
+---
+
+## Acknowledgements
+
+Built with AI assistance (Claude Code). Each step, the prompt behind it, what was accepted, edited or rejected, and how it was verified, is recorded in [docs/ai-use-log.md](docs/ai-use-log.md).
