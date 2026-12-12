@@ -1,0 +1,452 @@
+package com.assessment.waitlist.security;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.assessment.waitlist.api.CourseOfferingService;
+import com.assessment.waitlist.api.LearnerRegistry;
+import com.assessment.waitlist.model.DropResult;
+import com.assessment.waitlist.model.DropStatus;
+import com.assessment.waitlist.model.EnrollResult;
+import com.assessment.waitlist.model.EnrollStatus;
+import com.assessment.waitlist.model.Learner;
+import com.assessment.waitlist.model.OfferingConfig;
+import com.assessment.waitlist.model.OfferingSnapshot;
+import com.assessment.waitlist.service.InMemoryCourseOfferingService;
+import com.assessment.waitlist.service.InMemoryLearnerDirectory;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import java.util.logging.SimpleFormatter;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+
+class SecuredWaitlistServiceTest {
+    private static final String PREREQ = "CS101";
+
+    private static final Principal LEARNER_A = p("a", Role.LEARNER);
+    private static final Principal REGISTRAR = p("r", Role.REGISTRAR);
+    private static final Principal ADMIN = p("x", Role.ADMIN);
+    private static final Principal NO_ROLES = p("a", new Role[0]);
+
+    private InMemoryLearnerDirectory directory;
+    private CountingOffering offering;
+    private CountingRegistry registry;
+    private SecuredWaitlistService secured;
+
+    // Captures the System.Logger output (JUL backend). The field keeps the JUL logger strongly reachable.
+    private final Logger julLogger = Logger.getLogger(SecuredWaitlistService.class.getName());
+    private final List<LogRecord> records = new CopyOnWriteArrayList<>();
+    private final Handler capture = new Handler() {
+        @Override
+        public void publish(LogRecord record) {
+            records.add(record);
+        }
+
+        @Override
+        public void flush() {
+        }
+
+        @Override
+        public void close() {
+        }
+    };
+    private Level previousLevel;
+    private boolean previousUseParent;
+
+    private static Principal p(String sub, Role... roles) {
+        return new Principal(sub, Set.of(roles));
+    }
+
+    @BeforeEach
+    void setUp() {
+        previousLevel = julLogger.getLevel();
+        previousUseParent = julLogger.getUseParentHandlers();
+        capture.setLevel(Level.ALL);
+        julLogger.setLevel(Level.ALL);
+        julLogger.setUseParentHandlers(false);
+        julLogger.addHandler(capture);
+
+        directory = new InMemoryLearnerDirectory();
+        for (String id : List.of("a", "b", "c", "r", "x")) {
+            directory.registerLearner(id, Set.of(PREREQ));
+        }
+        CourseOfferingService domain =
+                new InMemoryCourseOfferingService(new OfferingConfig("CS201", 1, Set.of(PREREQ)), directory);
+        offering = new CountingOffering(domain);
+        registry = new CountingRegistry(directory);
+        secured = new SecuredWaitlistService(offering, registry);
+    }
+
+    @AfterEach
+    void tearDown() {
+        julLogger.removeHandler(capture);
+        julLogger.setLevel(previousLevel);
+        julLogger.setUseParentHandlers(previousUseParent);
+    }
+
+    // ---------------------------------------------------------------- state helpers
+
+    /** Domain state visible through the existing interfaces: the offering snapshot and the learner records. */
+    private record State(OfferingSnapshot snapshot, List<Optional<Learner>> learners) {
+    }
+
+    private State state() {
+        List<Optional<Learner>> learners = new ArrayList<>();
+        for (String id : List.of("a", "b", "c", "r", "x", "new")) {
+            learners.add(directory.findLearner(id));
+        }
+        // Read through the raw domain, not the counting wrapper, so reading state is not a counted call.
+        return new State(offering.delegate.getSnapshot(), learners);
+    }
+
+    /** Puts some learners in place so a denied call would have something to change. */
+    private void seedEnrolledAndWaitlisted() {
+        assertEquals(EnrollStatus.ENROLLED, secured.enroll(ADMIN, "b").status());
+        assertEquals(EnrollStatus.WAITLISTED, secured.enroll(ADMIN, "a").status());
+        offering.calls.set(0);
+        registry.calls.set(0);
+        records.clear();
+    }
+
+    private void assertDeniedAndUnchanged(Permission missing, Executable call) {
+        State before = state();
+        AccessDeniedException e = assertThrows(AccessDeniedException.class, call);
+        assertEquals(missing, e.missingPermission());
+        assertEquals(0, offering.calls.get(), "no offering call after a denial");
+        assertEquals(0, registry.calls.get(), "no learner registry call after a denial");
+        assertEquals(before, state(), "domain state unchanged by a denial");
+        assertEquals(1, records.size(), "exactly one decision line");
+        assertEquals(Level.INFO, records.get(0).getLevel(), "denials log at INFO");
+        assertTrue(message(0).endsWith(" outcome=DENIED permission=" + missing.name()), message(0));
+    }
+
+    private String message(int i) {
+        return new SimpleFormatter().formatMessage(records.get(i));
+    }
+
+    // ---------------------------------------------------------------- snapshot
+
+    @Test
+    void snapshotDeniedForLearnerAndNoRoles() {
+        seedEnrolledAndWaitlisted();
+        assertDeniedAndUnchanged(Permission.OFFERING_READ, () -> secured.snapshot(LEARNER_A));
+        records.clear();
+        assertDeniedAndUnchanged(Permission.OFFERING_READ, () -> secured.snapshot(NO_ROLES));
+    }
+
+    @Test
+    void snapshotAllowedForRegistrarAndAdmin() {
+        seedEnrolledAndWaitlisted();
+        for (Principal staff : List.of(REGISTRAR, ADMIN)) {
+            OfferingSnapshot s = secured.snapshot(staff);
+            assertEquals(List.of("b"), s.enrolledIds());
+            assertEquals(List.of("a"), s.waitlistIds());
+        }
+        assertEquals(2, offering.calls.get());
+        assertEquals(2, records.size());
+        assertEquals(Level.FINE, records.get(0).getLevel(), "successful reads log at DEBUG");
+        assertEquals("access decision subject=\"r\" operation=SNAPSHOT target=- outcome=OK", message(0));
+    }
+
+    // ---------------------------------------------------------------- enroll
+
+    @Test
+    void learnerEnrollsOwnId() {
+        EnrollResult r = secured.enroll(LEARNER_A, "a");
+        assertEquals(EnrollStatus.ENROLLED, r.status());
+        assertEquals(List.of("a"), offering.delegate.getSnapshot().enrolledIds());
+        assertEquals(1, records.size());
+        assertEquals(Level.INFO, records.get(0).getLevel(), "mutations log at INFO");
+        assertEquals("access decision subject=\"a\" operation=ENROLL target=\"a\" outcome=ENROLLED", message(0));
+    }
+
+    @Test
+    void learnerCannotEnrollAnotherId() {
+        seedEnrolledAndWaitlisted();
+        assertDeniedAndUnchanged(Permission.ENROLLMENT_ANY, () -> secured.enroll(LEARNER_A, "c"));
+    }
+
+    @Test
+    void noRolesCannotEnrollEvenOwnId() {
+        assertDeniedAndUnchanged(Permission.ENROLLMENT_SELF, () -> secured.enroll(NO_ROLES, "a"));
+        records.clear();
+        assertDeniedAndUnchanged(Permission.ENROLLMENT_ANY, () -> secured.enroll(NO_ROLES, "c"));
+    }
+
+    @Test
+    void registrarAndAdminEnrollAnyId() {
+        assertEquals(EnrollStatus.ENROLLED, secured.enroll(REGISTRAR, "c").status());
+        assertEquals(EnrollStatus.WAITLISTED, secured.enroll(ADMIN, "b").status());
+        assertEquals(List.of("c"), offering.delegate.getSnapshot().enrolledIds());
+        assertEquals(List.of("b"), offering.delegate.getSnapshot().waitlistIds());
+    }
+
+    @Test
+    void learnerWhoIsAlsoRegistrarEnrollsAnotherId() {
+        assertEquals(EnrollStatus.ENROLLED, secured.enroll(p("a", Role.LEARNER, Role.REGISTRAR), "c").status());
+    }
+
+    @Test
+    void authorizedCallersGetTheUnchangedDomainOutcome() {
+        assertEquals(EnrollStatus.LEARNER_NOT_FOUND, secured.enroll(ADMIN, "never-registered").status());
+        assertEquals(EnrollStatus.INVALID_REQUEST, secured.enroll(ADMIN, " b ").status());
+        assertEquals(EnrollStatus.INVALID_REQUEST, secured.enroll(ADMIN, "").status());
+        assertEquals(EnrollStatus.INVALID_REQUEST, secured.enroll(ADMIN, null).status());
+        assertEquals(DropStatus.NOT_ENROLLED, secured.drop(REGISTRAR, "never-registered").status());
+        assertEquals(DropStatus.INVALID_REQUEST, secured.drop(REGISTRAR, null).status());
+        assertEquals("access decision subject=\"x\" operation=ENROLL target=null outcome=INVALID_REQUEST", message(3));
+    }
+
+    // ---------------------------------------------------------------- drop
+
+    @Test
+    void learnerDropsOwnIdAndPromotionHappens() {
+        secured.enroll(ADMIN, "a");
+        secured.enroll(ADMIN, "b");
+        DropResult r = secured.drop(LEARNER_A, "a");
+        assertEquals(DropStatus.DROPPED, r.status());
+        assertEquals(Optional.of("b"), r.promotedLearnerId());
+        assertEquals("access decision subject=\"a\" operation=DROP target=\"a\" outcome=DROPPED", message(2));
+    }
+
+    @Test
+    void learnerCannotDropAnotherId() {
+        seedEnrolledAndWaitlisted();
+        assertDeniedAndUnchanged(Permission.ENROLLMENT_ANY, () -> secured.drop(LEARNER_A, "b"));
+    }
+
+    @Test
+    void noRolesCannotDropEvenOwnId() {
+        seedEnrolledAndWaitlisted();
+        assertDeniedAndUnchanged(Permission.ENROLLMENT_SELF, () -> secured.drop(NO_ROLES, "a"));
+    }
+
+    @Test
+    void registrarAndAdminDropAnyId() {
+        seedEnrolledAndWaitlisted();
+        assertEquals(DropStatus.REMOVED_FROM_WAITLIST, secured.drop(REGISTRAR, "a").status());
+        assertEquals(DropStatus.DROPPED, secured.drop(ADMIN, "b").status());
+        assertEquals(List.of(), offering.delegate.getSnapshot().enrolledIds());
+    }
+
+    // ---------------------------------------------------------------- putLearner
+
+    @Test
+    void putLearnerDeniedForLearnerRegistrarAndNoRoles() {
+        for (Principal p : List.of(LEARNER_A, REGISTRAR, NO_ROLES, p("a", Role.LEARNER, Role.REGISTRAR))) {
+            records.clear();
+            assertDeniedAndUnchanged(Permission.LEARNER_MANAGE, () -> secured.putLearner(p, "a", Set.of()));
+            records.clear();
+            assertDeniedAndUnchanged(Permission.LEARNER_MANAGE, () -> secured.putLearner(p, "new", Set.of(PREREQ)));
+        }
+    }
+
+    @Test
+    void putLearnerAllowedForAdmin() {
+        Learner created = secured.putLearner(ADMIN, "new", Set.of(PREREQ));
+        assertEquals(new Learner("new", Set.of(PREREQ)), created);
+        assertEquals(Optional.of(created), directory.findLearner("new"));
+        assertEquals(Level.INFO, records.get(0).getLevel());
+        assertEquals("access decision subject=\"x\" operation=PUT_LEARNER target=\"new\" outcome=REGISTERED",
+                message(0));
+    }
+
+    @Test
+    void putLearnerInvalidInputKeepsTheRegistryException() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> secured.putLearner(ADMIN, " new ", Set.of()));
+        assertEquals("learnerId must be non-blank with no leading/trailing whitespace.", e.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> secured.putLearner(ADMIN, "new", null));
+        assertEquals(Optional.empty(), directory.findLearner("new"));
+        assertEquals(2, records.size(), "one decision line per call");
+        assertEquals("access decision subject=\"x\" operation=PUT_LEARNER target=\" new \" outcome=INVALID_REQUEST",
+                message(0));
+    }
+
+    // ---------------------------------------------------------------- confusable, null and blank targets
+
+    @Test
+    void lookAlikeVariantsOfOwnIdAreSomeoneElse() {
+        seedEnrolledAndWaitlisted();
+        List<String> variants = List.of(" a", "a ", "A", "a​", "а", "a\n", "a\u0000");
+        for (String variant : variants) {
+            records.clear();
+            assertDeniedAndUnchanged(Permission.ENROLLMENT_ANY, () -> secured.enroll(LEARNER_A, variant));
+            records.clear();
+            assertDeniedAndUnchanged(Permission.ENROLLMENT_ANY, () -> secured.drop(LEARNER_A, variant));
+        }
+    }
+
+    @Test
+    void nullAndBlankTargetsAreDeniedToLearners() {
+        seedEnrolledAndWaitlisted();
+        for (String target : new String[] {null, "", " ", "\t"}) {
+            records.clear();
+            assertDeniedAndUnchanged(Permission.ENROLLMENT_ANY, () -> secured.enroll(LEARNER_A, target));
+            records.clear();
+            assertDeniedAndUnchanged(Permission.ENROLLMENT_ANY, () -> secured.drop(LEARNER_A, target));
+        }
+        records.clear();
+        assertThrows(AccessDeniedException.class, () -> secured.enroll(LEARNER_A, null));
+        assertEquals("access decision subject=\"a\" operation=ENROLL target=null outcome=DENIED permission=ENROLLMENT_ANY",
+                message(0));
+    }
+
+    @Test
+    void nullPrincipalIsRejectedBeforeAnyDomainCall() {
+        State before = state();
+        assertThrows(NullPointerException.class, () -> secured.snapshot(null));
+        assertThrows(NullPointerException.class, () -> secured.enroll(null, "a"));
+        assertThrows(NullPointerException.class, () -> secured.drop(null, "a"));
+        assertThrows(NullPointerException.class, () -> secured.putLearner(null, "a", Set.of()));
+        assertEquals(0, offering.calls.get());
+        assertEquals(0, registry.calls.get());
+        assertEquals(before, state());
+    }
+
+    // ---------------------------------------------------------------- logging
+
+    @Test
+    void denialForTargetWithNewlineProducesExactlyOneLogLine() {
+        assertThrows(AccessDeniedException.class, () -> secured.enroll(LEARNER_A, "a\nb"));
+        assertEquals(1, records.size());
+        String line = message(0);
+        assertFalse(line.contains("\n") || line.contains("\r"), line);
+        assertEquals("access decision subject=\"a\" operation=ENROLL target=\"a\\nb\" outcome=DENIED"
+                + " permission=ENROLLMENT_ANY", line);
+    }
+
+    @Test
+    void callerControlledValuesCannotForgeFieldsOrLines() {
+        Principal oddSubject = p("s\r\nINFO forged", Role.LEARNER);
+        assertThrows(AccessDeniedException.class,
+                () -> secured.drop(oddSubject, "b\" outcome=DROPPED\nINFO access decision"));
+        assertEquals(1, records.size());
+        assertEquals("access decision subject=\"s\\r\\nINFO forged\" operation=DROP"
+                + " target=\"b\\\" outcome=DROPPED\\nINFO access decision\" outcome=DENIED permission=ENROLLMENT_ANY",
+                message(0));
+    }
+
+    @Test
+    void overLongTargetIsTruncatedInTheLog() {
+        assertThrows(AccessDeniedException.class, () -> secured.enroll(LEARNER_A, "z".repeat(10_000)));
+        assertTrue(message(0).contains("target=\"" + "z".repeat(128) + LogSanitizer.TRUNCATION_MARKER + "\""));
+    }
+
+    @Test
+    void delegateFailureIsLoggedOnceWithoutItsMessageAndRethrown() {
+        IllegalStateException boom = new IllegalStateException("store down for id a\nb");
+        CourseOfferingService failing = new CourseOfferingService() {
+            @Override
+            public EnrollResult enroll(String learnerId) {
+                throw boom;
+            }
+
+            @Override
+            public DropResult drop(String learnerId) {
+                throw boom;
+            }
+
+            @Override
+            public OfferingSnapshot getSnapshot() {
+                throw boom;
+            }
+        };
+        SecuredWaitlistService s = new SecuredWaitlistService(failing, registry);
+        assertSame(boom, assertThrows(IllegalStateException.class, () -> s.enroll(ADMIN, "a\nb")));
+        assertSame(boom, assertThrows(IllegalStateException.class, () -> s.snapshot(ADMIN)));
+        assertEquals(2, records.size());
+        assertEquals("access decision subject=\"x\" operation=ENROLL target=\"a\\nb\" outcome=ERROR", message(0));
+        assertFalse(message(1).contains("store down"));
+    }
+
+    @Test
+    void accessDeniedExceptionCarriesOnlyThePermission() {
+        AccessDeniedException e = assertThrows(AccessDeniedException.class,
+                () -> secured.enroll(LEARNER_A, "secret-target"));
+        assertEquals(Permission.ENROLLMENT_ANY, e.missingPermission());
+        assertEquals("Missing permission: ENROLLMENT_ANY", e.getMessage());
+        assertThrows(NullPointerException.class, () -> new AccessDeniedException(null));
+    }
+
+    @Test
+    void constructorRejectsNullDelegates() {
+        assertThrows(NullPointerException.class, () -> new SecuredWaitlistService(null, registry));
+        assertThrows(NullPointerException.class, () -> new SecuredWaitlistService(offering, null));
+    }
+
+    // ---------------------------------------------------------------- counting decorators over the in-memory store
+
+    private static final class CountingOffering implements CourseOfferingService {
+        final CourseOfferingService delegate;
+        final AtomicInteger calls = new AtomicInteger();
+
+        CountingOffering(CourseOfferingService delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public EnrollResult enroll(String learnerId) {
+            calls.incrementAndGet();
+            return delegate.enroll(learnerId);
+        }
+
+        @Override
+        public DropResult drop(String learnerId) {
+            calls.incrementAndGet();
+            return delegate.drop(learnerId);
+        }
+
+        @Override
+        public OfferingSnapshot getSnapshot() {
+            calls.incrementAndGet();
+            return delegate.getSnapshot();
+        }
+    }
+
+    private static final class CountingRegistry implements LearnerRegistry {
+        final LearnerRegistry delegate;
+        final AtomicInteger calls = new AtomicInteger();
+
+        CountingRegistry(LearnerRegistry delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public Learner registerLearner(String learnerId, Set<String> completedCourses) {
+            calls.incrementAndGet();
+            return delegate.registerLearner(learnerId, completedCourses);
+        }
+
+        @Override
+        public Learner updateCompletedCourses(String learnerId, Set<String> completedCourses) {
+            calls.incrementAndGet();
+            return delegate.updateCompletedCourses(learnerId, completedCourses);
+        }
+
+        @Override
+        public boolean removeLearner(String learnerId) {
+            calls.incrementAndGet();
+            return delegate.removeLearner(learnerId);
+        }
+
+        @Override
+        public Optional<Learner> findLearner(String learnerId) {
+            calls.incrementAndGet();
+            return delegate.findLearner(learnerId);
+        }
+    }
+}
