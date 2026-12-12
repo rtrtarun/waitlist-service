@@ -59,12 +59,14 @@ Risk, stated plainly: an assessor grading strictly against the scope boundaries 
 | Include before submitting | Why |
 |---|---|
 | S1-01 to S1-09 (authentication and authorization) | The API is otherwise open; a production-grade claim without auth does not hold |
+| T-01 to T-08, T-10 (test suite: unit, property, PostgreSQL integration, contract validation, architecture, end-to-end, coverage and mutation gates) | Tests are an assessment deliverable, so this is the lowest-risk way to show production quality; see test-strategy.md |
 | H2-01 (paginated waitlist) | Unbounded list responses are the other high-severity gap |
 | H2-02 (readiness probe) | Cheap; completes the operational story |
 | H2-06 (Testcontainers) | Lets an assessor run all tests with `mvn test` and Docker, no Compose profile |
 
 | Leave for after submission | Why |
 |---|---|
+| T-09 performance figures | No latency target in the brief |
 | H2-03 metrics, H2-05 JSON logs | Useful, but not needed to judge correctness |
 | H2-04 Flyway, H2-08 DB roles | Schema is small and stable; current migration is idempotent and locked |
 | H2-07 idempotency keys, S1-10 self-status | Wait for owner actions O5 and O2 |

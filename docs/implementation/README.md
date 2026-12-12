@@ -9,6 +9,7 @@ How the remaining work is built: one task at a time, by an implementer agent wor
 | [../architecture.md](../architecture.md) | Current system: components, flows, contracts, cross-cutting concerns |
 | [../design-spec.md](../design-spec.md) | Domain policy, invariants, concurrency (must not change) |
 | [../production-architecture.md](../production-architecture.md) | Production checklist and gaps (source of milestone H2) |
+| [../test-strategy.md](../test-strategy.md) | Test levels, conventions, commands, gates (milestone T) |
 | [../submission.md](../submission.md) | Assessment compliance matrix, scope departures, submission cut line (milestone SUB) |
 | `src/main/resources/openapi/openapi.yaml` | HTTP contract |
 
@@ -46,6 +47,22 @@ Levels: **Routine** = an implementer (Sonnet) can do it from the brief. **Carefu
 | S1-10 | **Learner self-status.** Endpoint, additive domain read method in both stores, shared tests, OpenAPI, per security-design 13 | services (both), `CourseOfferingServiceTest`, `SecuredWaitlistService`, HTTP, `openapi.yaml` | Shared tests pass on both stores; learner reads own status only (403 otherwise); `NOT_PRESENT` is 200 | Owner (O2), then Careful, M | O2, S1-07 |
 | S1-09 | **Docs sync.** Update architecture.md (scope, components, endpoints with roles, cross-cutting security, status, change record), design-spec.md (interface row), production-architecture.md (AuthN row = done), security-design.md status line, ai-use-log.md entry with the verify output | docs only | Every claim matches the code; test counts quoted from a real `verify` run | Routine, S | S1-08 |
 
+### Milestone T: Test suite (test-strategy.md)
+Order: T-01, T-02 and T-05 run right after S1-01, so the contract check guards S1-04 to S1-07. The rest run after S1-09. Same local branch as S1.
+
+| ID | Task | Files | Done when | Level, size | After |
+|---|---|---|---|---|---|
+| T-01 | **Test foundations.** JaCoCo report (no gate yet); Failsafe plugin bound only in a new `e2e` profile that skips Surefire; `tests` Compose service runs `mvn -B verify`; `junit-platform.properties`; update the `verify` skill step 3 command and add the coverage report path | `pom.xml`, `docker-compose.yml`, `src/test/resources/junit-platform.properties`, `.claude/skills/verify/SKILL.md` | `verify` green; `target/site/jacoco/index.html` produced; line and branch figures quoted in the AI log | Routine, S | S1-01 |
+| T-02 | **Unit gaps.** test-strategy 6.1: model records, `HttpStatusMapper` over every enum value, `Json` escaping, path decoding (make `decode` package-private), `AppConfig.fromEnv` extracted from `WaitlistApiApplication` with no behaviour change, demo CLI smoke | `model/*Test`, `http/*Test`, `http/AppConfig.java`, `http/WaitlistApiApplication.java`, `http/WaitlistHttpServer.java` (visibility only), `cli/WaitlistDemoCliTest` | Every case in 6.1 exists and passes; existing 55 tests unchanged | Routine, M | T-01 |
+| T-05 | **Contract validation.** test-strategy 6.5: `OpenApiContract` helper on every HTTP exchange, spec validity, examples, negative self-test, `ContractCoverageTest` over every documented (method, path, status) | `pom.xml`, `http/OpenApiContract.java` (test), `http/ContractCoverageTest.java`, `WaitlistHttpApiTest.java`, `openapi.yaml` only where a real mismatch is found (report it first) | Every HTTP test exchange is validated; the negative self-test fails a bad response; every documented response is produced by a scenario | Routine, M | T-02 |
+| T-03 | **Property tests.** test-strategy 6.2: jqwik, `ReferenceOffering` oracle, abstract properties run on both stores (1,000 / 100 tries) | `pom.xml`, `service/ReferenceOffering.java` (test), `service/CourseOfferingServiceProperties.java` and two subclasses, `junit-platform.properties` | Properties pass on both stores; a deliberately broken FIFO rule (local experiment, not committed) is caught and shrunk, noted in the AI log | Careful, M | S1-09 |
+| T-04 | **PostgreSQL integration.** test-strategy 6.3: restart, drift, migration, two-instance bursts, store unavailable, database backstop | `persistence/PostgresPersistenceTest.java` (new), test helpers | All seven tests pass against `testdb`; none skipped | Careful, M | S1-09 |
+| T-06 | **Architecture rules.** test-strategy 6.6, all eleven rules with ArchUnit | `pom.xml`, `architecture/ArchitectureTest.java` | All rules pass on current code, or each failure is reported before any change | Routine, S | S1-09 |
+| T-07 | **End-to-end.** test-strategy 6.7: `e2e` Compose profile (`e2edb`, `e2eapi`, `e2eapi2`, `e2e`), `scripts/e2e.sh` with three phases, the seven `*E2EIT` classes, contract validation on every exchange; add an E2E step to `verify` | `docker-compose.yml`, `scripts/e2e.sh`, `src/test/java/.../e2e/*`, `pom.xml` (profile), `.claude/skills/verify/SKILL.md`, `.env.example` (auth vars note) | `bash scripts/e2e.sh` passes all phases twice in a row; the app stack and its `pgdata` volume are untouched afterwards | Careful, L | T-05, S1-09 |
+| T-08 | **Quality gates.** test-strategy 6.8: JaCoCo gate (bundle line 85 / branch 75; `service`, `security`, `model` branch 90); PIT `mutation` profile (score 75) | `pom.xml`, tests as needed to reach the gates | Gates pass; mutation report summary and surviving mutants recorded in the AI log | Routine, M | T-03, T-04, T-06, T-07 |
+| T-10 | **Test docs sync.** README testing section (each command from test-strategy 5), architecture.md testing section, production-architecture.md testing row, submission.md criterion 6 evidence, test-strategy status and section 2 refreshed from a real run, CLAUDE.md commands | docs only | Every count and figure quoted from a real run | Routine, S | T-08 |
+| T-09 | **Performance figures.** test-strategy 6.9; no gate | `perf/`, docs | Figures recorded | Routine, S | after submission |
+
 ### Milestone H2: Production hardening (production-architecture.md)
 | ID | Task | Files | Done when | Level, size | After |
 |---|---|---|---|---|---|
@@ -59,7 +76,7 @@ Levels: **Routine** = an implementer (Sonnet) can do it from the brief. **Carefu
 | H2-08 | **Database least privilege.** Separate migrator role (DDL) from the app role (DML only on the three tables); Compose creates both | compose init script, `Database.java` config, README | App runs with the DML-only role; a DDL attempt by the app role fails | Careful, S | H2-04 |
 
 ### Milestone SUB: Assessment submission (submission.md)
-Runs after the cut line in submission.md section 5 (S1-01 to S1-09, H2-01, H2-02, H2-06) is done.
+Runs after the cut line in submission.md section 5 (S1-01 to S1-09, T-01 to T-08 and T-10, H2-01, H2-02, H2-06) is done.
 
 | ID | Task | Files | Done when | Level, size | After |
 |---|---|---|---|---|---|
@@ -77,7 +94,7 @@ Implement task <ID> from docs/implementation/README.md in the course waitlist re
 
 Read first:
 - the task row, and the rows it lists under After
-- the design sections the task names (security-design.md / production-architecture.md)
+- the design sections the task names (security-design.md / test-strategy.md / production-architecture.md)
 - docs/implementation/README.md sections 3 and 6
 
 Stay inside the files the task names. Write the tests the task lists.
@@ -105,7 +122,8 @@ For a Careful task, add: "Explain how the code behaves when two requests (or two
 | Milestone | Status | Notes |
 |---|---|---|
 | Core (domain, HTTP, PostgreSQL, Docker) | Done | 46 tests green in Docker (see ai-use-log Entry 2) |
-| S1 Authentication and authorization | Designed | Tasks S1-01 to S1-09 not started; S1-10 waits for O2 |
+| S1 Authentication and authorization | In progress | S1-01 done (55 tests green, verified by the lead); S1-02 to S1-09 next, after T-01, T-02, T-05; S1-10 waits for O2 |
+| T Test suite | Designed | T-01, T-02, T-05 next; T-03, T-04, T-06, T-07, T-08, T-10 after S1-09; T-09 after submission |
 | H2 Production hardening | Designed (task level) | H2-01, H2-02, H2-06 are in the submission cut line; the rest after submission |
 | SUB Assessment submission | Designed | After the cut line; SUB-02 needs the owner's session prompts |
 
@@ -113,4 +131,4 @@ For a Careful task, add: "Explain how the code behaves when two requests (or two
 Record here any place where the implementation intentionally differs from a design document, with the reason and the task ID. Empty so far.
 
 - S1-01, dependency (rule 9): `com.nimbusds:nimbus-jose-jwt` 9.40, pinned; chosen by security-design section 4 for JWT signature verification and JWKS handling. Unused until S1-02.
-- S1-01, detail: `Role.parse` is "lenient" as trim plus case-insensitive match, returning `Optional.empty()` for unknown, blank or null. `Principal` rejects a null or blank subject and null roles, never trims the subject. `AccessPolicy.canActOnEnrollment` returns false for a null target id.
+- S1-01, detail: `Role.parse` trims and matches case-insensitively, returning `Optional.empty()` for unknown, blank or null; this is exactly security-design 4.4, not a departure. `Principal` rejects a null or blank subject and null roles, never trims the subject. `AccessPolicy.canActOnEnrollment` returns false for a null target id.
