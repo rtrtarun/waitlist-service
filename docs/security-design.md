@@ -48,7 +48,7 @@ Related: [architecture.md](architecture.md) (current system), [production-archit
 
 ## 4. Authentication
 ### 4.1 Request handling
-1. Read the `Authorization` header. Accept only `Bearer <token>` (scheme case-insensitive, single space, non-empty token).
+1. Read the `Authorization` header. Exactly one header value must be present: more than one `Authorization` header is **401** (never read only the first). Accept only `Bearer <token>` (scheme case-insensitive, single space, non-empty token). A token longer than 16 KB is **401** without being parsed.
 2. Missing or wrong scheme: **401**, header `WWW-Authenticate: Bearer realm="waitlist"`.
 3. Present but invalid (any check in 4.2 to 4.4 fails): **401**, header `WWW-Authenticate: Bearer realm="waitlist", error="invalid_token"`.
 4. Valid: build a `Principal(subject, roles)` and continue to authorization.
@@ -56,10 +56,12 @@ Related: [architecture.md](architecture.md) (current system), [production-archit
 ### 4.2 Signature and algorithm
 | Mode | Accepted algorithms | Keys |
 |---|---|---|
-| JWKS | RS256, ES256 only | Fetched from `AUTH_JWKS_URL`, cached, refreshed on unknown `kid` with a rate limit (at most one refresh per 30 s, so tokens with random `kid` values cannot flood the provider); retry once on fetch failure |
+| JWKS | RS256, ES256 only | Fetched from `AUTH_JWKS_URL` (https only) with Nimbus `JWKSourceBuilder` (not the deprecated `RemoteJWKSet`) and a `DefaultResourceRetriever` with 2 s connect timeout, 2 s read timeout and a 50 KB size limit; keys cached; refresh on unknown `kid` rate-limited to at most one per 30 s, so tokens with random `kid` values cannot flood the provider or tie up request threads; retry once on fetch failure |
 | HMAC | HS256 only | `AUTH_HMAC_SECRET`, UTF-8 bytes, at least 32 bytes (256 bits) |
 
 Unsigned (`alg: none`) and any algorithm outside the mode's list are rejected. HS256 tokens are rejected in JWKS mode and vice versa.
+
+Token verification (including any JWKS fetch) happens before the domain call, so it never runs inside the in-memory offering lock or the PostgreSQL offering transaction.
 
 ### 4.3 Claims
 | Claim | Rule |
@@ -70,7 +72,7 @@ Unsigned (`alg: none`) and any algorithm outside the mode's list are rejected. H
 | `nbf` | If present, honoured (60 s skew) |
 | `iat` | Required |
 | `sub` | Required; non-blank, no leading/trailing whitespace. This is the caller's identity and, for learners, their `learnerId` |
-| roles | Located by `AUTH_ROLES_CLAIM` (default `roles`). A plain name selects a top-level claim (`roles`, `cognito:groups`, or a namespaced URL claim such as `https://example.com/roles`). A value starting with `/` is a JSON Pointer (RFC 6901) into the claims, for nested formats such as `/realm_access/roles`. The value must be an array of strings. Absent = no roles. Present but not an array of strings = 401 |
+| roles | Located by `AUTH_ROLES_CLAIM` (default `roles`). A plain name selects a top-level claim (`roles`, `cognito:groups`, or a namespaced URL claim such as `https://example.com/roles`). A value starting with `/` is a JSON Pointer (RFC 6901) into the claims, for nested formats such as `/realm_access/roles`. The value must be an array of strings. Absent or JSON `null` = no roles. Any other non-array value, or an array containing `null` or a non-string element (for example `["LEARNER", null]` or `["LEARNER", 1]`) = 401 |
 
 ### 4.4 Roles from the token
 - Names are matched case-insensitively to `LEARNER`, `REGISTRAR`, `ADMIN` after trimming.
@@ -84,11 +86,11 @@ Unsigned (`alg: none`) and any algorithm outside the mode's list are rejected. H
 |---|---|---|
 | `AUTH_ISSUER` | yes | Exact issuer string |
 | `AUTH_AUDIENCE` | yes | This API's audience |
-| `AUTH_JWKS_URL` | one of these two | Production. `https` expected |
+| `AUTH_JWKS_URL` | one of these two | Production. Must be an absolute `https://` URL; `http`, `file` and every other scheme fail startup |
 | `AUTH_HMAC_SECRET` | one of these two | Dev/test only. At least 32 bytes. Never set in production |
 | `AUTH_ROLES_CLAIM` | no | Default `roles`. Plain claim name, or a JSON Pointer starting with `/` (4.3). An invalid pointer fails startup |
 
-Startup fails with a clear message (naming variables, never values) if issuer or audience is missing, if both or neither of JWKS/HMAC is set, if the secret is too short, or if the JWKS URL is malformed.
+Startup fails with a clear message (naming variables, never values) if issuer or audience is missing, if both or neither of JWKS/HMAC is set, if the secret is too short, or if the JWKS URL is malformed or not `https`. Unit tests do not need a network or https: they use the package-private in-memory key source factory (section 6).
 
 ### 4.6 Development tokens
 A `DevTokenCli` main class in the jar mints HS256 tokens from `AUTH_HMAC_SECRET`, `AUTH_ISSUER`, `AUTH_AUDIENCE`: arguments `<subject> <ROLE[,ROLE]> [ttlMinutes=60]`. It refuses to run without the secret. Docker Compose sets dev auth variables from `.env`; `.env.example` documents generating the secret (`openssl rand -base64 48`).
@@ -134,7 +136,9 @@ JDK HTTP server (before any application code)
   0. syntactically invalid request URI (e.g. malformed escape %zz) -> 400 text/html
 HTTP adapter (WaitlistHttpServer)
   1. match route            -> 404 unknown path (no auth needed to learn a path does not exist)
-  2. public allow-list?     -> serve, done
+  2. public allow-list?     -> serve, done. Matched on (method, path): exactly (GET, /v1/health)
+                               and (GET, /v1/openapi.yaml). Any other method on those paths is
+                               treated as protected (401 without a token, 405 with one)
   3. authenticate           -> 401
   4. method allowed?        -> 405 with Allow header
   5. call SecuredWaitlistService(principal, ...)
@@ -157,6 +161,11 @@ Path-segment edge cases (verified against the running server on 2026-12-12; test
 | `a%2Fb` (decodes to `a/b`) | 401 | 403 | domain result for id `a/b` (for example 404 `LEARNER_NOT_FOUND`) |
 | `a+b` (`+` is literal in paths) | 401 | 403 | domain result for id `a+b` |
 | `a` | 401 | allowed | allowed |
+| `%FF` (decodes to U+FFFD) | 401 | 403 | domain result for that id (404 `LEARNER_NOT_FOUND`) |
+| `a%0Ab` (newline inside) | 401 | 403, and the denial log line must not contain a raw newline (section 8) | domain result for id `a\nb` (404) |
+| `POST /v1/health` | 401 | 405 | 405 |
+
+Decoding: the JDK server already rejects malformed escapes (step 0), and `URLDecoder` replaces invalid UTF-8 rather than failing, so a decode error in the adapter is not expected. If one occurs anyway, the adapter answers 400 problem+json `BAD_REQUEST` at step 1, before authentication (syntax-only, same for every caller), never a 500.
 
 **Accepted exception (step 0).** The JDK server rejects unparseable URIs itself, with a plain-HTML 400, before authentication. This cannot be changed without replacing the server. It is not a validation oracle: the outcome depends only on URL syntax and is identical for every caller, so it reveals nothing about learners, registrations or permissions. The response is not problem+json; the OpenAPI file notes this.
 
@@ -171,7 +180,7 @@ Path-segment edge cases (verified against the running server on 2026-12-12; test
 | `JwtTokenVerifier` | security | Nimbus-based implementation of section 4; factories `hmac(...)`, `jwks(...)`, `fromConfig(Map)`, and a package-private factory taking an in-memory key source for tests |
 | `AuthenticationException` | security | Checked; message for logs only |
 | `AccessDeniedException` | security | Unchecked; carries the permission that was missing (for logs) |
-| `SecuredWaitlistService` | security | Methods `snapshot(Principal)`, `enroll(Principal, learnerId)`, `drop(Principal, learnerId)`, `putLearner(Principal, learnerId, courses)`; checks policy, logs the decision, delegates |
+| `SecuredWaitlistService` | security | Methods `snapshot(Principal)`, `enroll(Principal, learnerId)`, `drop(Principal, learnerId)`, `putLearner(Principal, learnerId, courses)`; checks policy, logs the decision with protocol-neutral fields only (section 8), delegates to the existing `CourseOfferingService` and the existing `api.LearnerRegistry` interface (do not create a new learner interface). No HTTP types or HTTP terms in this class |
 | `DevTokenCli` | security | Section 4.6 |
 | Changes in `WaitlistHttpServer` | http | Steps 1 to 5 of 5.5; Problem Details for all non-domain errors |
 | Changes in `WaitlistApiApplication` | http | Build `JwtTokenVerifier.fromConfig(System.getenv())` and `SecuredWaitlistService`; fail fast |
@@ -198,11 +207,21 @@ All non-domain error responses use `Content-Type: application/problem+json`:
 
 Domain outcomes (`EnrollResult`, `DropResult`, including their 400/404/409/422 codes) keep their current JSON bodies; clients read the body `status` field. This split is documented in the OpenAPI file.
 
+The same status code can therefore have two media types, intentionally:
+| Request | Status | Content-Type | Body |
+|---|---|---|---|
+| Admin `PUT /v1/offering/enrollments/%20s1%20` | 400 | `application/json` | `EnrollResult` (`INVALID_REQUEST`) |
+| Admin `DELETE /v1/offering/enrollments/%20s1%20` | 400 | `application/json` | `DropResult` (`INVALID_REQUEST`) |
+| Admin `PUT /v1/learners/%20s1%20` | 400 | `application/problem+json` | `Problem` (`BAD_REQUEST`) |
+| Admin `DELETE /v1/offering/enrollments/never-seen` | 404 | `application/json` | `DropResult` (`NOT_ENROLLED`) |
+| Anyone, unknown path | 404 | `application/problem+json` | `Problem` (`NOT_FOUND`) |
+The OpenAPI file declares the exact media type per operation and status, and the HTTP tests assert `Content-Type` for each row.
+
 ## 8. Logging and audit
 - Never log the `Authorization` header, the token, the HMAC secret, or a full claims set.
 - Authentication failure: DEBUG, reason only (for example "token rejected: expired").
-- Authorization denial: INFO, `subject`, method, route template (`/v1/offering/enrollments/{learnerId}`), target learnerId, missing permission.
-- Successful mutation (enroll, drop, learner put): INFO, `subject`, action, target learnerId, resulting status.
+- Authorization decisions are logged once, by `SecuredWaitlistService`, with protocol-neutral fields only: `subject`, `operation` (`SNAPSHOT`, `ENROLL`, `DROP`, `PUT_LEARNER`), `target` learnerId, and `outcome` (`DENIED` with the missing permission, or the resulting domain status). Denials at INFO; successful mutations at INFO; successful reads at DEBUG. HTTP method and route belong to the access log (task H2-05), not here.
+- Sanitize every caller-controlled value before logging (`target`, `subject`): replace `\r`, `\n`, `\t` and other ISO control characters with their escaped form (`\n` as the two characters backslash and n), and truncate to 128 characters with a marker. Path parameters reach the log before domain validation, so `a%0Ab` must not split a log line (CRLF log injection). One shared helper does this; it has its own unit test.
 - Startup: INFO the auth mode (JWKS or HMAC) and issuer; never the secret or full URL query strings.
 - Public endpoints leak nothing: `/v1/health` returns only the static `{"status":"UP"}` (no version, dependency or host details). Any future readiness probe returns a fixed problem body on failure, never a dependency's error text.
 
@@ -212,20 +231,23 @@ Domain outcomes (`EnrollResult`, `DropResult`, including their 400/404/409/422 c
 - `401` and `403` responses (shared `components.responses.Unauthorized` / `Forbidden`, schema `Problem`) on every protected operation.
 - A `Role` schema enum (LEARNER, REGISTRAR, ADMIN) and, per operation, a description line "Roles: ..." matching the matrix in 5.4.
 - Replace the `Error` schema with `Problem` (section 7).
+- Declare the media type per response exactly as the table in section 7 (domain 400/404 = `application/json`; non-domain errors = `application/problem+json`). Note in `info.description` that a malformed request URI can receive a plain-HTML 400 from the server itself (section 5.5, step 0).
 - Contract test extended: every `Role` value is in the file; every protected route declares 401 and 403.
 
 ## 10. Test plan (all must exist before S1 is done)
 **AccessPolicy (unit)**: full matrix for each role and combinations; multi-role union (`LEARNER`+`REGISTRAR` can act on another learner); no roles = nothing; ownership true for own id, false for other id, false for differently-cased id, false for the id with a leading or trailing space.
 
-**JwtTokenVerifier (unit)**: valid HS256; valid RS256 via in-memory JWKS; expired; `nbf` in future; wrong issuer; wrong audience; missing `sub`; blank/whitespace `sub`; `alg: none`; HS256 token in JWKS mode; tampered signature; roles claim absent (no roles); roles claim a string not an array (rejected); unknown role ignored; nested roles via JSON Pointer (`/realm_access/roles`); namespaced URL claim name; invalid pointer rejected at construction; secret shorter than 32 bytes rejected at construction; `fromConfig` failure cases (missing issuer, both modes, neither mode, bad URL).
+**JwtTokenVerifier (unit)**: valid HS256; valid RS256 via in-memory JWKS; expired; `nbf` in future; wrong issuer; wrong audience; missing `sub`; blank/whitespace `sub`; `alg: none`; HS256 token in JWKS mode; tampered signature; roles claim absent (no roles); roles claim a string not an array (rejected); unknown role ignored; nested roles via JSON Pointer (`/realm_access/roles`); namespaced URL claim name; invalid pointer rejected at construction; `roles: null` = no roles; `["LEARNER", null]` and `["LEARNER", 1]` rejected; `fromConfig` rejects `http://` and `file:` JWKS URLs; secret shorter than 32 bytes rejected at construction; `fromConfig` failure cases (missing issuer, both modes, neither mode, bad URL).
 
 **SecuredWaitlistService (unit)**: each method allowed/denied per role; denial throws before any domain call (verify the domain state is unchanged).
 
-**HTTP (integration, real server)**: no token -> 401 + `WWW-Authenticate`; bad token -> 401 with `error="invalid_token"`; public endpoints work without a token; learner enroll/drop own id -> 201/200; learner other id -> 403; learner snapshot -> 403; learner and registrar learner-put -> 403; admin all allowed; ordering cases from 5.5; every row of the path-segment edge-case table in 5.5; every error body is `application/problem+json`; existing functional HTTP tests pass using tokens.
+**HTTP (integration, real server)**: no token -> 401 + `WWW-Authenticate`; bad token -> 401 with `error="invalid_token"`; public endpoints work without a token; learner enroll/drop own id -> 201/200; learner other id -> 403; learner snapshot -> 403; learner and registrar learner-put -> 403; admin all allowed; ordering cases from 5.5; every row of the path-segment edge-case table in 5.5; two `Authorization` headers -> 401; token over 16 KB -> 401; `Content-Type` asserted for every row of the table in section 7; every error body is `application/problem+json`; existing functional HTTP tests pass using tokens.
 
 **Contract**: section 9.
 
-**Regression**: the 41 domain tests (in-memory and PostgreSQL) pass unchanged.
+**Logging (unit)**: the sanitizer escapes `\r`, `\n`, `\t`, other control characters, and truncates over-long values; a denial for target `a\nb` produces a single log line.
+
+**Regression**: the 41 domain tests (21 in-memory + 20 PostgreSQL, out of 46 in total; the other 5 are HTTP tests updated in S1-05) pass unchanged.
 
 ## 11. Rollout and operations
 1. Ship with HMAC mode in Docker Compose for local use; production must set JWKS variables (owner action O1).

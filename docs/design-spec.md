@@ -1,6 +1,8 @@
 # Design Specification: Course Offering Waitlist Service
 
-Stack: Java 21, Maven, JUnit 5. No runtime dependencies. Scope: one course offering, in-memory store.
+Stack: Java 21, Maven, JUnit 5. Scope: one course offering.
+
+This is the **core domain and in-memory reference specification**: policy, invariants, concurrency and the domain tests. The HTTP adapter, PostgreSQL store and Docker packaging that wrap this core are documented in `architecture.md`; authentication and authorization in `security-design.md`. Those layers must not change anything specified here.
 Companion docs: `04-architecture-contract.md` (fixed contract), `ai-use-log.md`, `README.md`.
 
 ## 1. Scope and boundaries
@@ -125,7 +127,7 @@ State is proportional to current learners only: two linked hash sets of ids plus
 
 1. **Passive re-qualification:** if a skipped learner regains eligibility while a seat is open, nothing promotes them until the next drop. Production would sweep waitlists on a `TranscriptUpdated` event.
 2. **Position lookup is O(W)** for `ALREADY_WAITLISTED`; fine in memory, would need an indexed structure at scale.
-3. **Volatile state:** lost on restart; accepted by the no-database scope.
+3. **Volatile state (in-memory reference implementation):** lost on restart. The PostgreSQL implementation (architecture.md) persists state behind the same interface.
 4. **Immutable capacity:** raising capacity (which must promote several learners atomically) is not supported.
 5. **Linear promotion scan** if many head-of-queue learners are ineligible.
 6. **Directory vs service race:** a learner's eligibility can change between the directory read and the seat assignment; accepted because both happen within the same lock acquisition and eligibility is a point-in-time check.
