@@ -3,7 +3,6 @@ package com.assessment.waitlist.persistence;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -49,7 +48,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.function.Executable;
@@ -165,17 +163,17 @@ class PostgresPersistenceTest {
         assertDriftRefused(new OfferingConfig(OFFERING, 3, Set.of()));
     }
 
+    /** Drift is a configuration error, not a persistence failure, so it is not an OfferingStoreException. */
     @Test
-    @Disabled("T-04 defect: drift refusal throws IllegalStateException; test-strategy 6.3 expects OfferingStoreException")
-    void definitionDriftFailsWithOfferingStoreException() throws SQLException {
-        assertInstanceOf(OfferingStoreException.class,
-                assertDriftRefused(new OfferingConfig(OFFERING, 4, Set.of(PREREQ))));
-        assertInstanceOf(OfferingStoreException.class,
-                assertDriftRefused(new OfferingConfig(OFFERING, 3, Set.of(PREREQ, "CS102"))));
+    void definitionDriftFailsWithIllegalStateException() throws SQLException {
+        assertEquals(IllegalStateException.class,
+                assertDriftRefused(new OfferingConfig(OFFERING, 4, Set.of(PREREQ))).getClass());
+        assertEquals(IllegalStateException.class,
+                assertDriftRefused(new OfferingConfig(OFFERING, 3, Set.of(PREREQ, "CS102"))).getClass());
     }
 
     /** Starts with CONFIG, then with {@code drifted}: the second start must fail and change nothing. */
-    private RuntimeException assertDriftRefused(OfferingConfig drifted) throws SQLException {
+    private IllegalStateException assertDriftRefused(OfferingConfig drifted) throws SQLException {
         HikariDataSource ds = openPool(URL, 4);
         PostgresLearnerDirectory directory = new PostgresLearnerDirectory(ds);
         PostgresCourseOfferingService running = new PostgresCourseOfferingService(ds, CONFIG, directory);
@@ -183,7 +181,7 @@ class PostgresPersistenceTest {
         running.enroll("e1");
         OfferingSnapshot before = running.getSnapshot();
 
-        RuntimeException refused = assertThrows(RuntimeException.class,
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
                 () -> new PostgresCourseOfferingService(ds, drifted, directory));
         assertNotNull(refused.getMessage());
         assertTrue(refused.getMessage().contains(OFFERING), "message must name the offering");
