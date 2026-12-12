@@ -597,4 +597,133 @@ class WaitlistHttpApiTest {
             assertTrue(yaml.contains("'" + HttpStatusMapper.forDrop(s) + "'"), "spec missing HTTP code for " + s);
         }
     }
+
+    // ---- Contract: security declarations, roles, 401 and 403 (security-design 9) ----
+
+    private static final Set<String> PUBLIC_OPERATIONS = Set.of("GET /v1/health", "GET /v1/openapi.yaml");
+
+    private static java.util.Map<String, io.swagger.v3.oas.models.Operation> specOperations() {
+        var api = OpenApiContract.parse(OpenApiContract.specText()).getOpenAPI();
+        var ops = new java.util.TreeMap<String, io.swagger.v3.oas.models.Operation>();
+        api.getPaths().forEach((path, item) -> item.readOperationsMap()
+                .forEach((method, op) -> ops.put(method + " " + path, op)));
+        return ops;
+    }
+
+    @Test
+    void specOperationsAreExactlyTheServedRoutes() {
+        assertEquals(new java.util.TreeSet<>(WaitlistHttpServer.supportedRoutes()), specOperations().keySet());
+    }
+
+    @Test
+    void specDeclaresBearerSchemeTopLevelSecurityAndPublicOverrides() {
+        var api = OpenApiContract.parse(OpenApiContract.specText()).getOpenAPI();
+        var scheme = api.getComponents().getSecuritySchemes().get("bearerAuth");
+        assertEquals(io.swagger.v3.oas.models.security.SecurityScheme.Type.HTTP, scheme.getType());
+        assertEquals("bearer", scheme.getScheme());
+        assertEquals("JWT", scheme.getBearerFormat());
+        assertEquals(1, api.getSecurity().size());
+        assertEquals(Set.of("bearerAuth"), api.getSecurity().get(0).keySet());
+        assertEquals(java.util.List.of(), api.getSecurity().get(0).get("bearerAuth"));
+        specOperations().forEach((key, op) -> {
+            if (PUBLIC_OPERATIONS.contains(key)) {
+                assertEquals(java.util.List.of(), op.getSecurity(), key + " must declare security: []");
+            } else {
+                assertEquals(null, op.getSecurity(), key + " must inherit the top-level bearerAuth requirement");
+            }
+        });
+    }
+
+    @Test
+    void roleSchemaListsEveryRoleAndNothingElse() {
+        var api = OpenApiContract.parse(OpenApiContract.specText()).getOpenAPI();
+        var values = new java.util.TreeSet<String>();
+        api.getComponents().getSchemas().get("Role").getEnum().forEach(v -> values.add(String.valueOf(v)));
+        var expected = new java.util.TreeSet<String>();
+        for (var role : com.assessment.waitlist.security.Role.values()) {
+            expected.add(role.name());
+        }
+        assertEquals(expected, values);
+    }
+
+    /** The roles AccessPolicy lets call each protected operation, derived from the code and not retyped. */
+    private static Set<com.assessment.waitlist.security.Role> allowedRoles(String operation) {
+        var allowed = java.util.EnumSet.noneOf(com.assessment.waitlist.security.Role.class);
+        for (var role : com.assessment.waitlist.security.Role.values()) {
+            var p = new com.assessment.waitlist.security.Principal("me", Set.of(role));
+            boolean ok = switch (operation) {
+                case "GET /v1/offering" -> com.assessment.waitlist.security.AccessPolicy.canViewOffering(p);
+                case "PUT /v1/offering/enrollments/{learnerId}", "DELETE /v1/offering/enrollments/{learnerId}" ->
+                        com.assessment.waitlist.security.AccessPolicy.canActOnEnrollment(p, "me");
+                case "PUT /v1/learners/{learnerId}" -> com.assessment.waitlist.security.AccessPolicy.canManageLearners(p);
+                default -> throw new AssertionError("no access rule known for " + operation);
+            };
+            if (ok) {
+                allowed.add(role);
+            }
+        }
+        return allowed;
+    }
+
+    @Test
+    void everyProtectedOperationDeclares401And403AndARolesLineMatchingTheMatrix() {
+        for (var e : specOperations().entrySet()) {
+            String key = e.getKey();
+            var op = e.getValue();
+            if (PUBLIC_OPERATIONS.contains(key)) {
+                assertFalse(op.getResponses().containsKey("401") || op.getResponses().containsKey("403"),
+                        key + " is public and must not document 401 or 403");
+                assertTrue(op.getDescription().startsWith("Public"), key);
+                continue;
+            }
+            assertEquals("#/components/responses/Unauthorized", op.getResponses().get("401").get$ref(), key + " 401");
+            assertEquals("#/components/responses/Forbidden", op.getResponses().get("403").get$ref(), key + " 403");
+            String line = java.util.Arrays.stream(op.getDescription().split("\\R"))
+                    .filter(l -> l.startsWith("Roles: ")).findFirst().orElseThrow(() -> new AssertionError(key + " has no Roles line"));
+            // The Roles line lists the roles that may call the operation; a later sentence names those that get 403.
+            String allowedPart = line.substring("Roles: ".length()).split("\\.\\s|\\.$", 2)[0];
+            var listed = java.util.EnumSet.noneOf(com.assessment.waitlist.security.Role.class);
+            for (var role : com.assessment.waitlist.security.Role.values()) {
+                if (allowedPart.matches(".*\\b" + role.name() + "\\b.*")) {
+                    listed.add(role);
+                }
+            }
+            assertEquals(allowedRoles(key), listed, key + " Roles line must match AccessPolicy (security-design 5.4)");
+        }
+    }
+
+    @Test
+    void learnerOwnIdOnlyIsDocumentedOnEnrollAndDrop() {
+        var ops = specOperations();
+        for (String key : new String[] {"PUT /v1/offering/enrollments/{learnerId}", "DELETE /v1/offering/enrollments/{learnerId}"}) {
+            assertTrue(ops.get(key).getDescription().contains("LEARNER (own learnerId only; any other id is 403)"), key);
+            var learner = new com.assessment.waitlist.security.Principal("me", Set.of(com.assessment.waitlist.security.Role.LEARNER));
+            assertFalse(com.assessment.waitlist.security.AccessPolicy.canActOnEnrollment(learner, "someone-else"));
+        }
+    }
+
+    @Test
+    void infoDescriptionCarriesTheBreakingChangeNote() {
+        var api = OpenApiContract.parse(OpenApiContract.specText()).getOpenAPI();
+        String d = api.getInfo().getDescription();
+        assertTrue(d.contains("Breaking change") && d.contains("401"), d);
+        assertTrue(d.contains("plain-HTML 400"), "the server-level 400 note must stay");
+    }
+
+    @Test
+    void contractValidatorStillChecksUnauthenticatedExchangesWithSecurityDeclared() {
+        // No Authorization header is modelled on the validated request, yet the validator must not report the
+        // missing credential as a violation (the server's 401 is a documented response, not a request defect).
+        assertFalse(OpenApiContract.validate("GET", "/v1/offering", 401, "application/problem+json",
+                "{\"type\":\"urn:waitlist:problem:unauthorized\",\"title\":\"Unauthorized\",\"status\":401,"
+                        + "\"detail\":\"Missing or invalid bearer token.\",\"code\":\"UNAUTHORIZED\"}").hasErrors());
+        // ...and it still rejects a 401 with the wrong media type or a body that breaks the Problem schema.
+        assertTrue(OpenApiContract.validate("GET", "/v1/offering", 401, "application/json",
+                "{\"type\":\"urn:waitlist:problem:unauthorized\"}").hasErrors());
+        assertTrue(OpenApiContract.validate("GET", "/v1/offering", 403, "application/problem+json",
+                "{\"status\":\"forbidden\"}").hasErrors());
+        // 401 and 403 are not documented on the public routes.
+        assertTrue(OpenApiContract.validate("GET", "/v1/health", 401, "application/problem+json",
+                "{\"type\":\"t\",\"title\":\"t\",\"status\":401,\"detail\":\"d\",\"code\":\"UNAUTHORIZED\"}").hasErrors());
+    }
 }

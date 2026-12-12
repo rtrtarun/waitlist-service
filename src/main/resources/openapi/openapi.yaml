@@ -18,9 +18,18 @@ info:
 
     Authentication: every operation except GET /v1/health and GET /v1/openapi.yaml requires an
     `Authorization: Bearer <token>` header; without a valid token the response is 401 with a
-    WWW-Authenticate header, and an authenticated caller who lacks permission gets 403.
+    WWW-Authenticate header, and an authenticated caller who lacks permission gets 403. Roles come from
+    the token (LEARNER, REGISTRAR, ADMIN; see the Role schema) and each operation lists the roles allowed
+    to call it. A LEARNER may enroll or drop only their own learnerId (the token subject); REGISTRAR and
+    ADMIN may do so for any learner.
+
+    Breaking change: earlier releases of this API required no authentication. Existing callers that send
+    no bearer token now receive 401 and must obtain a token before calling any operation except
+    GET /v1/health and GET /v1/openapi.yaml.
 servers:
   - url: http://localhost:8080
+security:
+  - bearerAuth: []
 tags:
   - name: Enrollment
   - name: Offering
@@ -33,6 +42,7 @@ paths:
       tags: [Offering]
       operationId: getOffering
       summary: Point-in-time snapshot of enrolled learners, waitlist and free seats
+      description: 'Roles: REGISTRAR, ADMIN. A LEARNER receives 403.'
       responses:
         '200':
           description: Snapshot
@@ -53,6 +63,8 @@ paths:
       summary: Enroll the learner, or join the FIFO waitlist when the offering is full
       description: >
         Not idempotent in status terms: a repeat request returns 409 and creates no duplicate record.
+
+        Roles: LEARNER (own learnerId only; any other id is 403), REGISTRAR, ADMIN.
       responses:
         '201':
           description: ENROLLED
@@ -100,6 +112,7 @@ paths:
       tags: [Enrollment]
       operationId: drop
       summary: Drop an enrolled learner (promotes the earliest eligible waitlisted learner) or leave the waitlist
+      description: 'Roles: LEARNER (own learnerId only; any other id is 403), REGISTRAR, ADMIN.'
       responses:
         '200':
           description: DROPPED (promotedLearnerId may be null) or REMOVED_FROM_WAITLIST
@@ -132,6 +145,7 @@ paths:
       tags: [Learners]
       operationId: putLearner
       summary: Register or replace a learner's completed courses (setup/test support)
+      description: 'Roles: ADMIN. LEARNER and REGISTRAR receive 403.'
       parameters:
         - name: completedCourses
           in: query
@@ -160,6 +174,8 @@ paths:
       tags: [Ops]
       operationId: health
       summary: Liveness probe
+      description: 'Public: no token required.'
+      security: []
       responses:
         '200':
           description: Service is up
@@ -177,6 +193,8 @@ paths:
       tags: [Ops]
       operationId: getContract
       summary: This contract
+      description: 'Public: no token required.'
+      security: []
       responses:
         '200':
           description: OpenAPI document
@@ -185,6 +203,11 @@ paths:
               schema:
                 type: string
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
   parameters:
     LearnerId:
       name: learnerId
@@ -224,6 +247,13 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    Role:
+      type: string
+      description: A role carried in the bearer token. A principal's permissions are the union over its roles.
+      enum:
+        - LEARNER
+        - REGISTRAR
+        - ADMIN
     EnrollStatus:
       type: string
       enum:
