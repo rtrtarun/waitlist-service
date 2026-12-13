@@ -138,6 +138,30 @@ class JsonLogFormatterTest {
     }
 
     @Test
+    void nonFiniteNumbersAndNullFieldValuesStayValidJson() throws Exception {
+        LogFields fields = LogFields.of("a", Double.NaN, "b", Double.POSITIVE_INFINITY, "c", Float.NEGATIVE_INFINITY,
+                "d", null, "e", 1.5d, "f", new java.math.BigDecimal("2.50"), "g", new StringBuilder("sb"));
+        JsonNode n = parseOneLine(formatter.format(record(Level.INFO, "m", fields)));
+        assertEquals("NaN", n.get("a").asText());
+        assertTrue(n.get("a").isTextual() && n.get("b").isTextual() && n.get("c").isTextual());
+        assertTrue(n.get("d").isNull());
+        assertEquals(1.5d, n.get("e").asDouble());
+        assertEquals(2.5d, n.get("f").asDouble());
+        assertEquals("sb", n.get("g").asText());
+    }
+
+    @Test
+    void logFieldsMayNotReuseAReservedNameOrBeNull() {
+        for (String reserved : List.of("time", "level", "logger", "message", "requestId", "subject", "exception")) {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> LogFields.of(reserved, "x"), reserved);
+        }
+        java.util.Map<String, Object> withNullKey = new java.util.HashMap<>();
+        withNullKey.put(null, "x");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> new LogFields(withNullKey));
+    }
+
+    @Test
     void aThrowableIsRecordedByClassNameOnly() throws Exception {
         LogRecord r = record(Level.WARNING, "boom");
         r.setThrown(new IllegalStateException("secret-learner-id-42"));

@@ -44,6 +44,10 @@ public final class WaitlistApiApplication {
             // Configuration errors name variables, never values: message only, no stack trace.
             LOG.log(System.Logger.Level.ERROR, "Startup failed: {0}", e.getMessage());
             System.exit(1);
+        } catch (Throwable t) {
+            // Class name only: a stack trace on stderr would carry host, user and file names, outside the JSON logger.
+            LOG.log(System.Logger.Level.ERROR, "Startup failed: {0}", t.getClass().getName());
+            System.exit(1);
         }
     }
 

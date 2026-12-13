@@ -57,8 +57,7 @@ class ReadinessHttpTest {
 
     private HttpResponse<String> conforming(String token, String path) throws Exception {
         HttpResponse<String> res = get(token, "GET", path);
-        OpenApiContract.assertConforms("GET", path, res.statusCode(),
-                res.headers().firstValue("Content-Type").orElse(null), res.body());
+        OpenApiContract.assertConforms("GET", path, res.statusCode(), res.headers().firstValue("Content-Type").orElse(null), res.body(), OpenApiContract.headers(res));
         return res;
     }
 
@@ -121,13 +120,13 @@ class ReadinessHttpTest {
     void otherMethodsStayProtectedAndSubpathsAre404() throws Exception {
         HttpResponse<String> none = get(null, "POST", READY);
         OpenApiContract.assertUndocumented("validation.request.operation.notAllowed", "POST", READY,
-                none.statusCode(), none.headers().firstValue("Content-Type").orElse(null), none.body());
+                none.statusCode(), none.headers().firstValue("Content-Type").orElse(null), none.body(), OpenApiContract.headers(none));
         assertEquals(401, none.statusCode());
         assertTrue(none.headers().firstValue("WWW-Authenticate").isPresent());
 
         HttpResponse<String> post = get(HttpTestAuth.admin(), "POST", READY);
         OpenApiContract.assertUndocumented("validation.request.operation.notAllowed", "POST", READY,
-                post.statusCode(), post.headers().firstValue("Content-Type").orElse(null), post.body());
+                post.statusCode(), post.headers().firstValue("Content-Type").orElse(null), post.body(), OpenApiContract.headers(post));
         assertEquals(405, post.statusCode());
         assertEquals("GET", post.headers().firstValue("Allow").orElseThrow());
         assertEquals(404, get(null, "GET", READY + "/x").statusCode());

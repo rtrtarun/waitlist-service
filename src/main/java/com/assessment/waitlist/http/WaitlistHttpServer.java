@@ -81,19 +81,21 @@ public final class WaitlistHttpServer {
         String requestId = RequestIds.resolve(ex.getRequestHeaders().get(RequestIds.HEADER));
         ex.getResponseHeaders().set(RequestIds.HEADER, requestId);
         try (RequestContext ignored = RequestContext.open(requestId)) {
+            Route route = Route.UNMATCHED;
             // The exchange is closed only after the response (or the 500) has been sent.
             try {
+                route = Route.of(ex.getRequestURI().getRawPath());
                 try (InputStream in = ex.getRequestBody()) {
                     in.readNBytes(MAX_BODY_BYTES); // bodies are not used; bound what we read
                 }
-                route(ex);
+                route(ex, route);
             } catch (RuntimeException e) {
                 // Class name only: messages and stack traces can carry raw ids (rule 5).
                 LOG.log(System.Logger.Level.ERROR, "Unhandled error serving request: {0}", e.getClass().getName());
                 internalError(ex);
             } finally {
                 try {
-                    logAccess(ex, startNanos);
+                    logAccess(ex, route, startNanos);
                 } finally {
                     ex.close();
                 }
@@ -105,14 +107,16 @@ public final class WaitlistHttpServer {
      * The one access line per request. Writes only values from fixed sets: an allow-listed method name, the route
      * template (never the raw path, which can hold a learner id), the status and the duration. The request id and the
      * subject (when authenticated, already sanitized) are added by the log formatter from the request context. No
-     * header, token or body ever reaches it.
+     * header, token or body ever reaches it. Successful liveness and readiness probes are DEBUG (an orchestrator
+     * calls them every few seconds); every other request, and a failed probe, is INFO.
      */
-    private static void logAccess(HttpExchange ex, long startNanos) {
+    private static void logAccess(HttpExchange ex, Route route, long startNanos) {
         int status = Math.max(ex.getResponseCode(), 0); // 0: nothing was sent (the connection failed first)
         long millis = (System.nanoTime() - startNanos) / 1_000_000L;
-        LOG.log(System.Logger.Level.INFO, "access", LogFields.of(
+        boolean probe = (route == Route.HEALTH || route == Route.READY) && status >= 200 && status < 300;
+        LOG.log(probe ? System.Logger.Level.DEBUG : System.Logger.Level.INFO, "access", LogFields.of(
                 "method", safeMethod(ex.getRequestMethod()),
-                "route", Route.of(ex.getRequestURI().getRawPath()).template,
+                "route", route.template,
                 "status", status,
                 "durationMs", millis));
     }
@@ -174,10 +178,9 @@ public final class WaitlistHttpServer {
     }
 
     /** Security-design 5.5: steps 1 (route, 404), 2 (public allow-list), 3 (authenticate), 4 (method, 405), 5 (one call). */
-    private void route(HttpExchange ex) throws IOException {
+    private void route(HttpExchange ex, Route route) throws IOException {
         String method = ex.getRequestMethod();
         String[] seg = ex.getRequestURI().getRawPath().split("/", -1); // ["", "v1", ...]
-        Route route = Route.of(ex.getRequestURI().getRawPath());
         String allowed = route.allowed;
         if (route == Route.UNMATCHED) {
             notFound(ex); // step 1: no authentication needed to learn that a path does not exist

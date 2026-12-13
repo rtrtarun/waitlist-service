@@ -62,27 +62,37 @@ class ContractCoverageTest {
     @Test
     void hookRejectsResponseWithValueOutsideSchemaEnum() {
         assertThrows(AssertionError.class, () -> OpenApiContract.assertConforms(
-                "GET", "/v1/health", 200, "application/json", "{\"status\":\"BOGUS\"}"));
+                "GET", "/v1/health", 200, "application/json", "{\"status\":\"BOGUS\"}", OpenApiContract.WITH_REQUEST_ID));
     }
 
     @Test
     void hookRejectsProblemBodySentAsApplicationJson() {
         String problem = "{\"type\":\"about:blank\",\"title\":\"Not Found\",\"status\":404}";
         assertThrows(AssertionError.class, () -> OpenApiContract.assertConforms(
-                "PUT", "/v1/offering/enrollments/s1", 404, "application/json", problem));
+                "PUT", "/v1/offering/enrollments/s1", 404, "application/json", problem, OpenApiContract.WITH_REQUEST_ID));
     }
 
     @Test
     void hookRejectsWrongContentTypeAndUndocumentedStatus() {
         assertThrows(AssertionError.class, () -> OpenApiContract.assertConforms(
-                "GET", "/v1/health", 200, "text/plain", "{\"status\":\"UP\"}"));
+                "GET", "/v1/health", 200, "text/plain", "{\"status\":\"UP\"}", OpenApiContract.WITH_REQUEST_ID));
         assertThrows(AssertionError.class, () -> OpenApiContract.assertConforms(
-                "GET", "/v1/health", 418, "application/json", "{\"status\":\"UP\"}"));
+                "GET", "/v1/health", 418, "application/json", "{\"status\":\"UP\"}", OpenApiContract.WITH_REQUEST_ID));
     }
 
     @Test
     void hookAcceptsAConformingResponse() {
-        OpenApiContract.assertConforms("GET", "/v1/health", 200, "application/json; charset=utf-8", "{\"status\":\"UP\"}");
+        OpenApiContract.assertConforms("GET", "/v1/health", 200, "application/json; charset=utf-8", "{\"status\":\"UP\"}",
+                OpenApiContract.WITH_REQUEST_ID);
+    }
+
+    @Test
+    void hookRejectsAResponseWithoutOrWithAMalformedRequestId() {
+        assertThrows(AssertionError.class, () -> OpenApiContract.assertConforms(
+                "GET", "/v1/health", 200, "application/json; charset=utf-8", "{\"status\":\"UP\"}", java.util.Map.of()));
+        assertThrows(AssertionError.class, () -> OpenApiContract.assertConforms(
+                "GET", "/v1/health", 200, "application/json; charset=utf-8", "{\"status\":\"UP\"}",
+                java.util.Map.of("X-Request-Id", "bad id")));
     }
 
     // ---- coverage: one scenario per documented (method, path, status) ----
@@ -116,10 +126,9 @@ class ContractCoverageTest {
             HttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());
             String type = res.headers().firstValue("Content-Type").orElse(null);
             if (invalidRequestTemplate == null) {
-                OpenApiContract.assertConforms(method, path, res.statusCode(), type, res.body());
+                OpenApiContract.assertConforms(method, path, res.statusCode(), type, res.body(), OpenApiContract.headers(res));
             } else {
-                OpenApiContract.assertInvalidRequestResponseConforms(method, invalidRequestTemplate, res.statusCode(), type,
-                        res.body());
+                OpenApiContract.assertInvalidRequestResponseConforms(method, invalidRequestTemplate, res.statusCode(), type, res.body(), OpenApiContract.headers(res));
             }
             assertEquals(status, res.statusCode(), method + " " + path);
         }

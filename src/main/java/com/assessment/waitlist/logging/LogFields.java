@@ -3,6 +3,7 @@ package com.assessment.waitlist.logging;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Extra structured fields for one log line. Pass one as an argument of a {@code System.Logger} call; {@link
@@ -11,8 +12,16 @@ import java.util.Map;
  * numbers or booleans.
  */
 public record LogFields(Map<String, Object> values) {
+    /** The members {@link JsonLogFormatter} always writes itself; a field may not reuse them. */
+    static final Set<String> RESERVED = Set.of("time", "level", "logger", "message", "requestId", "subject", "exception");
+
     public LogFields {
         values = Collections.unmodifiableMap(new LinkedHashMap<>(values));
+        for (String key : values.keySet()) {
+            if (key == null || RESERVED.contains(key)) {
+                throw new IllegalArgumentException("reserved or null log field name");
+            }
+        }
     }
 
     /** Alternating key, value pairs, in order. */

@@ -34,9 +34,11 @@ class ArchitectureTest {
     private static final String SECURITY = BASE + ".security..";
     private static final String HTTP = BASE + ".http..";
     private static final String CLI = BASE + ".cli..";
+    private static final String LOGGING = BASE + ".logging..";
 
     private static final String COMPOSITION_ROOT = BASE + ".http.WaitlistApiApplication";
     private static final String DEV_TOKEN_CLI = BASE + ".security.DevTokenCli";
+    private static final String JSON_LOGGING = BASE + ".logging.JsonLogging";
     private static final String SECURED_SERVICE = BASE + ".security.SecuredWaitlistService";
     private static final String ACCESS_POLICY = BASE + ".security.AccessPolicy";
 
@@ -46,13 +48,18 @@ class ArchitectureTest {
                 c -> c.getName().equals(fqn) || c.getName().startsWith(fqn + "$"));
     }
 
-    /** Matches a code unit that reads System.out or System.err (ArchUnit has no built-in for code units). */
+    /**
+     * Matches a code unit that reads System.out or System.err, or the raw FileDescriptor.out or FileDescriptor.err
+     * (ArchUnit has no built-in for code units). The descriptors are covered so that writing to the process's output
+     * cannot bypass the rule; the one deliberate user is {@code JsonLogging} (see rule 10).
+     */
     private static ArchCondition<JavaCodeUnit> accessSystemOutOrErr() {
-        return new ArchCondition<>("access System.out or System.err") {
+        return new ArchCondition<>("access System.out, System.err, FileDescriptor.out or FileDescriptor.err") {
             @Override
             public void check(JavaCodeUnit unit, ConditionEvents events) {
                 for (JavaFieldAccess access : unit.getFieldAccesses()) {
-                    if (access.getTarget().getOwner().isEquivalentTo(System.class)
+                    if ((access.getTarget().getOwner().isEquivalentTo(System.class)
+                            || access.getTarget().getOwner().isEquivalentTo(java.io.FileDescriptor.class))
                             && (access.getTarget().getName().equals("out")
                                     || access.getTarget().getName().equals("err"))) {
                         events.add(SimpleConditionEvent.satisfied(unit, access.getDescription()));
@@ -66,25 +73,25 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule rule1_model_depends_on_no_other_project_package =
             noClasses().that().resideInAPackage(MODEL)
-                    .should().dependOnClassesThat().resideInAnyPackage(API, SERVICE, PERSISTENCE, SECURITY, HTTP, CLI);
+                    .should().dependOnClassesThat().resideInAnyPackage(API, SERVICE, PERSISTENCE, SECURITY, HTTP, CLI, LOGGING);
 
     // 2. api depends only on model.
     @ArchTest
     static final ArchRule rule2_api_depends_only_on_model =
             noClasses().that().resideInAPackage(API)
-                    .should().dependOnClassesThat().resideInAnyPackage(SERVICE, PERSISTENCE, SECURITY, HTTP, CLI);
+                    .should().dependOnClassesThat().resideInAnyPackage(SERVICE, PERSISTENCE, SECURITY, HTTP, CLI, LOGGING);
 
     // 3. service depends only on api and model.
     @ArchTest
     static final ArchRule rule3_service_depends_only_on_api_and_model =
             noClasses().that().resideInAPackage(SERVICE)
-                    .should().dependOnClassesThat().resideInAnyPackage(PERSISTENCE, SECURITY, HTTP, CLI);
+                    .should().dependOnClassesThat().resideInAnyPackage(PERSISTENCE, SECURITY, HTTP, CLI, LOGGING);
 
     // 4. persistence depends only on api and model (plus JDBC and HikariCP, which are not project packages).
     @ArchTest
     static final ArchRule rule4_persistence_depends_only_on_api_and_model =
             noClasses().that().resideInAPackage(PERSISTENCE)
-                    .should().dependOnClassesThat().resideInAnyPackage(SERVICE, SECURITY, HTTP, CLI);
+                    .should().dependOnClassesThat().resideInAnyPackage(SERVICE, SECURITY, HTTP, CLI, LOGGING);
 
     // 5. security does not depend on http, persistence or com.sun.net.httpserver.
     @ArchTest
@@ -123,15 +130,25 @@ class ArchitectureTest {
             noMethods().that().areDeclaredInClassesThat().resideInAPackage(SERVICE)
                     .should().haveModifier(SYNCHRONIZED);
 
-    // 10. No System.out or System.err outside cli, DevTokenCli and main methods.
+    // 10. No System.out, System.err, FileDescriptor.out or FileDescriptor.err outside cli, DevTokenCli, main methods
+    //     and JsonLogging. JsonLogging is exempt by name on purpose: it is the one class that writes the JSON log
+    //     lines to the process's standard output, and it does so through FileDescriptor.out (raw bytes, no
+    //     System.out PrintStream lock) deliberately.
     @ArchTest
     static final ArchRule rule10_no_system_out_or_err_outside_cli_dev_token_cli_and_main =
             noCodeUnits()
                     .that().areDeclaredInClassesThat().resideOutsideOfPackage(CLI)
                     .and().areDeclaredInClassesThat(DescribedPredicate.not(classOrNested(DEV_TOKEN_CLI)))
+                    .and().areDeclaredInClassesThat(DescribedPredicate.not(classOrNested(JSON_LOGGING)))
                     .and(DescribedPredicate.not(
                             DescribedPredicate.<JavaCodeUnit>describe("main methods", u -> u.getName().equals("main"))))
                     .should(accessSystemOutOrErr());
+
+    // 12. logging depends on no other project package (it is a leaf: the JDK only).
+    @ArchTest
+    static final ArchRule rule12_logging_depends_on_no_other_project_package =
+            noClasses().that().resideInAPackage(LOGGING)
+                    .should().dependOnClassesThat().resideInAnyPackage(MODEL, API, SERVICE, PERSISTENCE, SECURITY, HTTP, CLI);
 
     // 11. No package cycles among the project's packages.
     @ArchTest

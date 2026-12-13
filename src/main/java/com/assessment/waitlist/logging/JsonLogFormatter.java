@@ -88,8 +88,15 @@ public final class JsonLogFormatter extends Formatter {
         return "TRACE";
     }
 
+    /** A JSON value: {@code null}, a boolean, a finite number or (anything else, NaN and infinities included) a string. */
     private static void value(StringBuilder out, Object value) {
-        if (value instanceof Number || value instanceof Boolean) {
+        if (value == null) {
+            out.append("null");
+        } else if (value instanceof Boolean
+                || value instanceof Integer || value instanceof Long || value instanceof Short || value instanceof Byte
+                || value instanceof java.math.BigInteger || value instanceof java.math.BigDecimal
+                || (value instanceof Double d && Double.isFinite(d))
+                || (value instanceof Float f && Float.isFinite(f))) {
             out.append(value);
         } else {
             string(out, String.valueOf(value));

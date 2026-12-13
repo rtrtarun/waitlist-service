@@ -57,11 +57,6 @@ final class OpenApiContract {
     }
 
     /** Validates one exchange. {@code pathAndQuery} is the raw request target, e.g. {@code /v1/learners/a?completedCourses=X}. */
-    static ValidationReport validate(String method, String pathAndQuery, int status, String contentType, String body) {
-        return validate(method, pathAndQuery, status, contentType, body, Map.of());
-    }
-
-    /** As above, also giving the validator the response headers (H2-05: the declared {@code X-Request-Id}). */
     static ValidationReport validate(String method, String pathAndQuery, int status, String contentType, String body,
                                      Map<String, String> responseHeaders) {
         int q = pathAndQuery.indexOf('?');
@@ -86,9 +81,39 @@ final class OpenApiContract {
         return VALIDATOR.validate(req.build(), res.build());
     }
 
-    /** The one assertion for HTTP exchanges: fails with the validator's report unless the exchange conforms. */
-    static void assertConforms(String method, String pathAndQuery, int status, String contentType, String body) {
-        ValidationReport report = validate(method, pathAndQuery, status, contentType, body);
+    /** A response header map for exchanges that are built by hand: a conforming X-Request-Id. */
+    static final Map<String, String> WITH_REQUEST_ID = Map.of("X-Request-Id", "test-request-id");
+
+    /**
+     * The headers of a real response, for the validator. Names are canonicalised for the headers the contract
+     * declares, because {@code java.net.http} lower-cases them.
+     */
+    static Map<String, String> headers(java.net.http.HttpResponse<?> res) {
+        Map<String, String> out = new java.util.HashMap<>();
+        res.headers().map().forEach((name, values) -> {
+            if (!values.isEmpty()) {
+                out.put(canonical(name), values.get(0));
+            }
+        });
+        return out;
+    }
+
+    private static String canonical(String name) {
+        return switch (name.toLowerCase(java.util.Locale.ROOT)) {
+            case "x-request-id" -> "X-Request-Id";
+            case "www-authenticate" -> "WWW-Authenticate";
+            case "allow" -> "Allow";
+            default -> name;
+        };
+    }
+
+    /**
+     * The one assertion for HTTP exchanges: fails with the validator's report unless the exchange conforms. The
+     * response headers are validated too, so a missing X-Request-Id fails (it is declared required).
+     */
+    static void assertConforms(String method, String pathAndQuery, int status, String contentType, String body,
+                               Map<String, String> responseHeaders) {
+        ValidationReport report = validate(method, pathAndQuery, status, contentType, body, responseHeaders);
         if (report.hasErrors()) {
             throw new AssertionError("Contract violation for " + method + " " + pathAndQuery + " -> " + status
                     + "\n" + describe(report) + "\nbody: " + body);
@@ -101,8 +126,10 @@ final class OpenApiContract {
      * against the named operation ({@code pathTemplate} such as {@code /v1/offering/enrollments/{learnerId}}).
      */
     static void assertInvalidRequestResponseConforms(String method, String pathTemplate, int status,
-                                                     String contentType, String body) {
+                                                     String contentType, String body,
+                                                     Map<String, String> responseHeaders) {
         SimpleResponse.Builder res = SimpleResponse.Builder.status(status);
+        responseHeaders.forEach(res::withHeader);
         if (contentType != null) {
             res.withContentType(contentType);
         }
@@ -122,8 +149,8 @@ final class OpenApiContract {
      * the exchange must be reported as undocumented with exactly this validator message key.
      */
     static void assertUndocumented(String expectedKey, String method, String pathAndQuery, int status,
-                                   String contentType, String body) {
-        ValidationReport report = validate(method, pathAndQuery, status, contentType, body);
+                                   String contentType, String body, Map<String, String> responseHeaders) {
+        ValidationReport report = validate(method, pathAndQuery, status, contentType, body, responseHeaders);
         Set<String> keys = report.getMessages().stream().map(ValidationReport.Message::getKey)
                 .collect(Collectors.toCollection(TreeSet::new));
         if (!keys.contains(expectedKey)) {

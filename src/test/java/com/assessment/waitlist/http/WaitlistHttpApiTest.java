@@ -72,21 +72,21 @@ class WaitlistHttpApiTest {
     /** The one choke point: every documented exchange is validated against openapi.yaml. */
     private HttpResponse<String> call(String method, String path) throws Exception {
         HttpResponse<String> res = send(method, path);
-        OpenApiContract.assertConforms(method, path, res.statusCode(), contentType(res), res.body());
+        OpenApiContract.assertConforms(method, path, res.statusCode(), contentType(res), res.body(), OpenApiContract.headers(res));
         return res;
     }
 
     /** Blank or empty learnerId: invalid by the spec itself, so only the response is validated against the operation. */
     private HttpResponse<String> callInvalidId(String method, String path, String template) throws Exception {
         HttpResponse<String> res = send(method, path);
-        OpenApiContract.assertInvalidRequestResponseConforms(method, template, res.statusCode(), contentType(res), res.body());
+        OpenApiContract.assertInvalidRequestResponseConforms(method, template, res.statusCode(), contentType(res), res.body(), OpenApiContract.headers(res));
         return res;
     }
 
     /** Routing failures the contract does not document (unknown path or method): must be reported as such. */
     private HttpResponse<String> callUndocumented(String expectedKey, String method, String path) throws Exception {
         HttpResponse<String> res = send(method, path);
-        OpenApiContract.assertUndocumented(expectedKey, method, path, res.statusCode(), contentType(res), res.body());
+        OpenApiContract.assertUndocumented(expectedKey, method, path, res.statusCode(), contentType(res), res.body(), OpenApiContract.headers(res));
         return res;
     }
 
@@ -270,13 +270,13 @@ class WaitlistHttpApiTest {
     /** Response-only contract check against a named operation (for ids the request validator cannot match). */
     private HttpResponse<String> asTemplate(String token, String method, String path, String template) throws Exception {
         HttpResponse<String> res = sendAs(token, method, path);
-        OpenApiContract.assertInvalidRequestResponseConforms(method, template, res.statusCode(), contentType(res), res.body());
+        OpenApiContract.assertInvalidRequestResponseConforms(method, template, res.statusCode(), contentType(res), res.body(), OpenApiContract.headers(res));
         return res;
     }
 
     private HttpResponse<String> conforming(String token, String method, String path) throws Exception {
         HttpResponse<String> res = sendAs(token, method, path);
-        OpenApiContract.assertConforms(method, path, res.statusCode(), contentType(res), res.body());
+        OpenApiContract.assertConforms(method, path, res.statusCode(), contentType(res), res.body(), OpenApiContract.headers(res));
         return res;
     }
 
@@ -397,12 +397,12 @@ class WaitlistHttpApiTest {
         for (String path : new String[] {"/v1/health", "/v1/health/ready", "/v1/openapi.yaml"}) {
             HttpResponse<String> none = sendAs(null, "POST", path);
             OpenApiContract.assertUndocumented("validation.request.operation.notAllowed", "POST", path,
-                    none.statusCode(), contentType(none), none.body());
+                    none.statusCode(), contentType(none), none.body(), OpenApiContract.headers(none));
             assert401(none, UNAUTH);
             for (String token : new String[] {learnerA, adminToken}) {
                 HttpResponse<String> res = sendAs(token, "POST", path);
                 OpenApiContract.assertUndocumented("validation.request.operation.notAllowed", "POST", path,
-                        res.statusCode(), contentType(res), res.body());
+                        res.statusCode(), contentType(res), res.body(), OpenApiContract.headers(res));
                 assertEquals(405, res.statusCode());
                 assertEquals("GET", res.headers().firstValue("Allow").orElse(null));
                 assertProblem(res, 405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Allowed: GET");
@@ -491,7 +491,7 @@ class WaitlistHttpApiTest {
         // POST to a protected path: 401 without a token, 405 with one.
         HttpResponse<String> noToken = sendAs(null, "POST", "/v1/offering/enrollments/s1");
         OpenApiContract.assertUndocumented("validation.request.operation.notAllowed", "POST", "/v1/offering/enrollments/s1",
-                noToken.statusCode(), contentType(noToken), noToken.body());
+                noToken.statusCode(), contentType(noToken), noToken.body(), OpenApiContract.headers(noToken));
         assert401(noToken, UNAUTH);
         HttpResponse<String> withToken = sendAs(learnerA, "POST", "/v1/offering/enrollments/s1");
         assertEquals(405, withToken.statusCode());
@@ -730,14 +730,14 @@ class WaitlistHttpApiTest {
         // missing credential as a violation (the server's 401 is a documented response, not a request defect).
         assertFalse(OpenApiContract.validate("GET", "/v1/offering", 401, "application/problem+json",
                 "{\"type\":\"urn:waitlist:problem:unauthorized\",\"title\":\"Unauthorized\",\"status\":401,"
-                        + "\"detail\":\"Missing or invalid bearer token.\",\"code\":\"UNAUTHORIZED\"}").hasErrors());
+                        + "\"detail\":\"Missing or invalid bearer token.\",\"code\":\"UNAUTHORIZED\"}", OpenApiContract.WITH_REQUEST_ID).hasErrors());
         // ...and it still rejects a 401 with the wrong media type or a body that breaks the Problem schema.
         assertTrue(OpenApiContract.validate("GET", "/v1/offering", 401, "application/json",
-                "{\"type\":\"urn:waitlist:problem:unauthorized\"}").hasErrors());
+                "{\"type\":\"urn:waitlist:problem:unauthorized\"}", OpenApiContract.WITH_REQUEST_ID).hasErrors());
         assertTrue(OpenApiContract.validate("GET", "/v1/offering", 403, "application/problem+json",
-                "{\"status\":\"forbidden\"}").hasErrors());
+                "{\"status\":\"forbidden\"}", OpenApiContract.WITH_REQUEST_ID).hasErrors());
         // 401 and 403 are not documented on the public routes.
         assertTrue(OpenApiContract.validate("GET", "/v1/health", 401, "application/problem+json",
-                "{\"type\":\"t\",\"title\":\"t\",\"status\":401,\"detail\":\"d\",\"code\":\"UNAUTHORIZED\"}").hasErrors());
+                "{\"type\":\"t\",\"title\":\"t\",\"status\":401,\"detail\":\"d\",\"code\":\"UNAUTHORIZED\"}", OpenApiContract.WITH_REQUEST_ID).hasErrors());
     }
 }

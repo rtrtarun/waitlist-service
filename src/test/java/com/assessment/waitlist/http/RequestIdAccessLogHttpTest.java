@@ -302,7 +302,7 @@ class RequestIdAccessLogHttpTest {
             assertEquals(id(res), a.get("requestId").asText());
             assertEquals(res.statusCode(), a.get("status").asInt());
             assertEquals(res.request().method(), a.get("method").asText());
-            assertEquals("INFO", a.get("level").asText());
+            assertEquals(i == 0 ? "DEBUG" : "INFO", a.get("level").asText(), "only the successful health probe is DEBUG");
             assertEquals(WaitlistHttpServer.class.getName(), a.get("logger").asText());
             assertTrue(a.get("durationMs").isIntegralNumber() && a.get("durationMs").asLong() >= 0);
             assertTrue(java.time.Instant.parse(a.get("time").asText()) != null);
@@ -315,6 +315,29 @@ class RequestIdAccessLogHttpTest {
         assertFalse(access.get(0).has("subject"), "public route, no caller");
         assertFalse(access.get(3).has("subject"), "401: nobody is authenticated");
         assertEquals("admin-1", access.get(1).get("subject").asText());
+    }
+
+    @Test
+    void successfulProbesAreDebugAndFailedOrOtherRequestsAreInfo() throws Exception {
+        var notReady = new WaitlistHttpServer(HttpTestAuth.verifier(), HttpTestAuth.secured(
+                new InMemoryCourseOfferingService(new OfferingConfig("CS201", 2, java.util.Set.of("CS101")),
+                        new InMemoryLearnerDirectory()), new InMemoryLearnerDirectory()),
+                () -> false, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+        notReady.start();
+        try {
+            HttpResponse<String> unavailable = client.send(HttpRequest.newBuilder(
+                    URI.create("http://127.0.0.1:" + notReady.port() + "/v1/health/ready")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            List<HttpResponse<String>> responses = List.of(
+                    send(null, "GET", "/v1/health"), send(null, "GET", "/v1/health/ready"),
+                    send(admin, "POST", "/v1/health"), unavailable, send(null, "GET", "/v1/openapi.yaml"));
+            assertEquals(List.of(200, 200, 405, 503, 200), responses.stream().map(HttpResponse::statusCode).toList());
+            List<JsonNode> access = accessLinesFor(ids(responses));
+            assertEquals(List.of("DEBUG", "DEBUG", "INFO", "INFO", "INFO"),
+                    access.stream().map(n -> n.get("level").asText()).toList());
+        } finally {
+            notReady.stop();
+        }
     }
 
     @Test
