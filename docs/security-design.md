@@ -125,6 +125,8 @@ A principal's permissions are the union over its roles. The grant table lives in
 | `GET /v1/health/ready` | yes | yes | yes | yes |
 | `GET /v1/openapi.yaml` | yes | yes | yes | yes |
 | `GET /v1/offering` | - | 403 | yes | yes |
+| `GET /v1/offering/waitlist` (H2-01) | - | 403 | yes | yes |
+| `GET /v1/offering/summary` (H2-01) | - | 403 | yes | yes |
 | `PUT /v1/offering/enrollments/{learnerId}` | - | own id only, else 403 | yes | yes |
 | `DELETE /v1/offering/enrollments/{learnerId}` | - | own id only, else 403 | yes | yes |
 | `PUT /v1/learners/{learnerId}` | - | 403 | 403 | yes |

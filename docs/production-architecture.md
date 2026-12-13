@@ -58,7 +58,7 @@ Domain-specific persistence rules that must survive the migration: one row per l
 |---|---|---|---|
 | Input validation | Manual: IDs checked in the service before any lock or DB access; records validate in constructors | Bean Validation on request DTOs (`@Valid`, `@NotBlank`, `@Size`, `@Pattern` for no leading/trailing whitespace), with the domain check retained as defense in depth | Add. Medium |
 | Error handling | **Done in the current stack** (S1-04): every non-domain error is RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`, `code`) with fixed detail text and no stack traces; domain outcomes keep status-in-body | `@RestControllerAdvice` returning the same shape, plus `instance`; keep status-in-body for domain outcomes | Port to the framework only. Low |
-| Pagination | **None.** `GET /v1/offering` returns the whole waitlist | `GET /api/v1/offerings/{id}/waitlist?page&size&sort` with an enforced max page size; a counts-only summary endpoint | Real risk for large waitlists. High |
+| Pagination | **Done (H2-01):** keyset-paged `GET /v1/offering/waitlist` (max 100) and counts-only `GET /v1/offering/summary`; the lists in `GET /v1/offering` are deprecated | `GET /api/v1/offerings/{id}/waitlist?page&size&sort` with an enforced max page size; a counts-only summary endpoint | Real risk for large waitlists. High |
 | Versioning and contracts | `/v1/...`; hand-maintained OpenAPI served at `/v1/openapi.yaml`; contract test keeps it honest | Springdoc generates the spec and Swagger UI from controllers; keep the contract test (compare generated vs committed spec in CI) | Adopt with the framework. Medium |
 | Rate limiting and idempotency | None. Enroll is naturally safe to repeat (409, no duplicate rows) | Rate limit at the gateway (or Bucket4j); accept an `Idempotency-Key` header on `PUT` enroll / `DELETE` drop and replay the stored response for the same key | Add for clients with retries. Medium |
 
@@ -82,7 +82,7 @@ Order is by risk reduction per unit of work. Each step keeps the abstract behavi
 
 **Incremental path (no framework change)**
 1. Authentication and authorization per security-design.md (tasks S1-01 to S1-09): implemented (S1-01 to S1-09), including the S1-08 security review. The remaining steps are tasks H2-01 and H2-03 to H2-08 there (H2-02 readiness and H2-06 Testcontainers are done).
-2. Pagination on the waitlist, counts-only snapshot.
+2. Pagination on the waitlist, counts-only snapshot (done, H2-01).
 3. RFC 9457 error bodies (done, S1-04); readiness probe with a DB check (done, H2-02); Prometheus-style metrics.
 4. Flyway baseline from the current `schema.sql`; audit columns.
 5. JSON logging with request ids (done, H2-05); trace ids; Hikari leak detection and pool metrics.

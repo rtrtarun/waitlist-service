@@ -1,6 +1,6 @@
 # Architecture Document: Course Offering Waitlist Service
 
-Status: implemented and verified. Core, HTTP, PostgreSQL, Docker and the authentication and authorization layer (S1-01 to S1-09) are built, with the readiness probe (H2-02) and test layers T-01 to T-06; 464 automated tests pass in Docker (`Failures: 0, Errors: 0, Skipped: 0`, including the PostgreSQL suites), measured on 2026-12-13. Not built: S1-10 self-status (owner action O2), paginated waitlist (H2-01), end-to-end suite (T-07), coverage and mutation gates (T-08), and the remaining H2 hardening tasks.
+Status: implemented and verified. Core, HTTP, PostgreSQL, Docker and the authentication and authorization layer (S1-01 to S1-09) are built, with the readiness probe (H2-02), the paginated waitlist and counts-only summary (H2-01) and test layers T-01 to T-06; 464 automated tests pass in Docker (`Failures: 0, Errors: 0, Skipped: 0`, including the PostgreSQL suites), measured on 2026-12-13. Not built: S1-10 self-status (owner action O2), end-to-end suite (T-07), coverage and mutation gates (T-08), and the remaining H2 hardening tasks.
 
 ## Table of Contents
 1. [Purpose and Scope](#1-purpose-and-scope)
@@ -294,7 +294,7 @@ Ordering columns: `queue_seq` (assigned on join, never changes: waitlist order) 
 | Medium | Learner self-status endpoint (owner action O2, task S1-10) | A learner can learn their waitlist position today only from the enroll or drop response |
 | Medium | Readiness probe that checks the database; metrics (counts, lock wait, promotion latency) | Operability |
 | Low | Versioned migrations (Flyway/Liquibase) | Current script is create-if-not-exists only |
-| Low | Indexed waitlist position / paginated waitlist reads | O(W) position lookups |
+| Low | Indexed waitlist position | O(W) position lookups (paginated reads are done, H2-01) |
 
 ## 14. Architecture Delta Summary
 | Stage | Change | Effect |
@@ -427,7 +427,9 @@ Every route except the three public ones needs `Authorization: Bearer <token>`. 
 |---|---|---|---|---|
 | `PUT /v1/offering/enrollments/{learnerId}` | Enroll or join waitlist | LEARNER (own id only), REGISTRAR, ADMIN | 201 / 202 | 400, 401, 403, 404, 409, 422 |
 | `DELETE /v1/offering/enrollments/{learnerId}` | Drop (promotes) or leave waitlist | LEARNER (own id only), REGISTRAR, ADMIN | 200 | 400, 401, 403, 404 |
-| `GET /v1/offering` | Snapshot (lists other learners' ids) | REGISTRAR, ADMIN | 200 | 401, 403 |
+| `GET /v1/offering` | Snapshot (lists other learners' ids; both lists deprecated) | REGISTRAR, ADMIN | 200 | 401, 403 |
+| `GET /v1/offering/waitlist?after=&limit=` | Keyset-paged waitlist ids in FIFO order, `nextAfter` cursor; limit 1 to 100, default 50 (H2-01) | REGISTRAR, ADMIN | 200 | 400, 401, 403 |
+| `GET /v1/offering/summary` | Counts only: capacity, enrolled, waitlisted, available seats (H2-01) | REGISTRAR, ADMIN | 200 | 401, 403 |
 | `PUT /v1/learners/{learnerId}?completedCourses=A,B` | Register/replace a learner (setup/test support) | ADMIN | 200 | 400, 401, 403 |
 | `GET /v1/health` | Liveness (static `{"status":"UP"}`) | public | 200 | |
 | `GET /v1/health/ready` | Readiness: 200 `{"status":"READY"}` when the store answers `SELECT 1` within 2 s, else 503 problem+json with fixed text | public | 200, 503 | |
@@ -481,7 +483,8 @@ curl localhost:8080/v1/offering                                 -H "Authorizatio
 | Authentication / RBAC (F12) | Done (S1-01 to S1-09) | 256 security unit tests, HTTP tests for every role, ordering and path-segment case. Open: production identity provider (O1). S1-08 review: no Critical findings, fixes merged |
 | Learner self-status (S1-10) | Not started | Waits for owner action O2 |
 | Architecture rules | Done (T-06) | 11 ArchUnit rules |
-| End-to-end suite, coverage and mutation gates, paginated waitlist | Not built for submission | T-07, T-08, H2-01 (JaCoCo is a report only) |
+| Paginated waitlist and summary | Done (H2-01) | Keyset on `queue_seq` (PostgreSQL), stable join numbers (in-memory) |
+| End-to-end suite, coverage and mutation gates | Not built for submission | T-07, T-08 (JaCoCo is a report only) |
 | Code review / simplify passes | Partly done | Reviewer agent on the careful S1 and T tasks; no `/simplify` pass yet |
 | Migration tooling, metrics, notifications | Not started | Roadmap (H2) |
 

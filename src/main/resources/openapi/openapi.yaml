@@ -73,6 +73,8 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
   /v1/offering/waitlist:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
     get:
       tags: [Offering]
       operationId: getWaitlistPage
@@ -129,6 +131,8 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
   /v1/offering/summary:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
     get:
       tags: [Offering]
       operationId: getOfferingSummary

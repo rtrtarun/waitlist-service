@@ -902,11 +902,11 @@ class WaitlistHttpApiTest {
             for (String method : new String[] {"POST", "PUT", "DELETE"}) {
                 HttpResponse<String> none = sendAs(null, method, path);
                 OpenApiContract.assertUndocumented("validation.request.operation.notAllowed", method, path,
-                        none.statusCode(), contentType(none), none.body());
+                        none.statusCode(), contentType(none), none.body(), OpenApiContract.headers(none));
                 assert401(none, UNAUTH);
                 HttpResponse<String> res = sendAs(learnerA, method, path);
                 OpenApiContract.assertUndocumented("validation.request.operation.notAllowed", method, path,
-                        res.statusCode(), contentType(res), res.body());
+                        res.statusCode(), contentType(res), res.body(), OpenApiContract.headers(res));
                 assertEquals(405, res.statusCode());
                 assertEquals("GET", res.headers().firstValue("Allow").orElse(null));
                 assertProblem(res, 405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Allowed: GET");
