@@ -9,6 +9,8 @@ import com.assessment.waitlist.model.EnrollStatus;
 import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
+import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.WaitlistPage;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -19,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ExecutionException;
@@ -80,6 +83,26 @@ public final class PostgresCourseOfferingService implements CourseOfferingServic
             return new OfferingSnapshot(config.offeringId(), config.capacity(), enrolled, waitlist,
                     config.capacity() - enrolled.size());
         });
+    }
+
+    /**
+     * Keyset page on {@code queue_seq} (H2-01): one indexed range read on {@code idx_registrations_queue
+     * (offering_id, state, queue_seq)} that stops after {@code limit + 1} rows (the extra row says whether another
+     * page follows). No OFFSET, so the cost does not grow with the depth of the cursor. Runs under the offering row
+     * lock like every operation, so the page never sees a drop or promotion half done.
+     */
+    @Override
+    public WaitlistPage getWaitlistPage(long after, int limit) {
+        if (!WaitlistPage.isValidRequest(after, limit)) {
+            return WaitlistPage.invalidRequest();
+        }
+        return inTransaction("getWaitlistPage", c -> waitlistPage(c, after, limit));
+    }
+
+    @Override
+    public OfferingSummary getSummary() {
+        return inTransaction("getSummary", c -> new OfferingSummary(config.offeringId(), config.capacity(),
+                count(c, "ENROLLED"), count(c, "WAITLISTED")));
     }
 
     /** Runs {@code SELECT 1} with a 2 s overall bound. Any failure or timeout is "not ready"; the cause is not exposed. */
@@ -299,6 +322,28 @@ public final class PostgresCourseOfferingService implements CourseOfferingServic
                 return rs.getInt(1);
             }
         }
+    }
+
+    private WaitlistPage waitlistPage(Connection c, long after, int limit) throws SQLException {
+        List<String> ids = new ArrayList<>(limit);
+        long lastKey = 0;
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT learner_id, queue_seq FROM registrations WHERE offering_id = ? AND state = 'WAITLISTED' "
+                        + "AND queue_seq > ? ORDER BY queue_seq LIMIT ?")) {
+            ps.setString(1, config.offeringId());
+            ps.setLong(2, after);
+            ps.setInt(3, limit + 1);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    if (ids.size() == limit) {
+                        return WaitlistPage.of(ids, OptionalLong.of(lastKey)); // someone waits behind this page
+                    }
+                    ids.add(rs.getString(1));
+                    lastKey = rs.getLong(2);
+                }
+            }
+        }
+        return WaitlistPage.of(ids, OptionalLong.empty());
     }
 
     private List<String> ids(Connection c, String state, String orderColumn) throws SQLException {

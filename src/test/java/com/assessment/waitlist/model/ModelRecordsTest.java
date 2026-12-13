@@ -1,6 +1,7 @@
 package com.assessment.waitlist.model;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -8,6 +9,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
@@ -121,5 +123,62 @@ class ModelRecordsTest {
         skipped.add("y");
         assertEquals(List.of("x"), d.skippedLearnerIds());
         assertThrows(UnsupportedOperationException.class, () -> d.skippedLearnerIds().add("z"));
+    }
+
+    // ---- H2-01 ----
+
+    @Test
+    void waitlistPageCopiesIdsDefensivelyAndNormalizesANullCursor() {
+        List<String> ids = new ArrayList<>(List.of("a", "b"));
+        WaitlistPage p = WaitlistPage.of(ids, OptionalLong.of(7));
+        ids.add("c");
+        assertEquals(List.of("a", "b"), p.learnerIds());
+        assertThrows(UnsupportedOperationException.class, () -> p.learnerIds().add("x"));
+        assertEquals(OptionalLong.empty(), new WaitlistPage(WaitlistPageStatus.OK, List.of(), null).nextAfter());
+        assertThrows(NullPointerException.class, () -> new WaitlistPage(null, List.of(), OptionalLong.empty()));
+        assertThrows(NullPointerException.class, () -> WaitlistPage.of(null, OptionalLong.empty()));
+    }
+
+    @Test
+    void waitlistPageCursorNeedsIdsAndAPositiveKey() {
+        assertThrows(IllegalArgumentException.class, () -> WaitlistPage.of(List.of(), OptionalLong.of(1)));
+        assertThrows(IllegalArgumentException.class, () -> WaitlistPage.of(List.of("a"), OptionalLong.of(0)));
+        assertThrows(IllegalArgumentException.class, () -> WaitlistPage.of(List.of("a"), OptionalLong.of(-5)));
+        assertEquals(1, WaitlistPage.of(List.of("a"), OptionalLong.of(1)).nextAfter().getAsLong());
+    }
+
+    @Test
+    void anInvalidRequestPageCarriesNothing() {
+        WaitlistPage invalid = WaitlistPage.invalidRequest();
+        assertEquals(WaitlistPageStatus.INVALID_REQUEST, invalid.status());
+        assertTrue(invalid.learnerIds().isEmpty());
+        assertEquals(OptionalLong.empty(), invalid.nextAfter());
+        assertThrows(IllegalArgumentException.class,
+                () -> new WaitlistPage(WaitlistPageStatus.INVALID_REQUEST, List.of("a"), OptionalLong.empty()));
+        assertThrows(IllegalArgumentException.class,
+                () -> new WaitlistPage(WaitlistPageStatus.INVALID_REQUEST, List.of("a"), OptionalLong.of(3)));
+    }
+
+    @Test
+    void validPageRequestsAreAfterZeroOrMoreAndLimitOneToOneHundred() {
+        assertTrue(WaitlistPage.isValidRequest(0, 1));
+        assertTrue(WaitlistPage.isValidRequest(0, WaitlistPage.MAX_LIMIT));
+        assertTrue(WaitlistPage.isValidRequest(Long.MAX_VALUE, 50));
+        assertEquals(100, WaitlistPage.MAX_LIMIT);
+        assertFalse(WaitlistPage.isValidRequest(0, 0));
+        assertFalse(WaitlistPage.isValidRequest(0, 101));
+        assertFalse(WaitlistPage.isValidRequest(0, -1));
+        assertFalse(WaitlistPage.isValidRequest(-1, 50));
+        assertFalse(WaitlistPage.isValidRequest(Long.MIN_VALUE, Integer.MAX_VALUE));
+    }
+
+    @Test
+    void summaryDerivesFreeSeatsAndRejectsImpossibleCounts() {
+        OfferingSummary s = new OfferingSummary("CS201", 3, 2, 9);
+        assertEquals(1, s.availableSeats());
+        assertThrows(NullPointerException.class, () -> new OfferingSummary(null, 1, 0, 0));
+        assertThrows(IllegalArgumentException.class, () -> new OfferingSummary("CS201", 0, 0, 0));
+        assertThrows(IllegalArgumentException.class, () -> new OfferingSummary("CS201", 1, -1, 0));
+        assertThrows(IllegalArgumentException.class, () -> new OfferingSummary("CS201", 1, 0, -1));
     }
 }

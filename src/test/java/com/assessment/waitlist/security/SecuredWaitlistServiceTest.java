@@ -15,6 +15,9 @@ import com.assessment.waitlist.model.EnrollStatus;
 import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
+import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.WaitlistPage;
+import com.assessment.waitlist.model.WaitlistPageStatus;
 import com.assessment.waitlist.service.InMemoryCourseOfferingService;
 import com.assessment.waitlist.service.InMemoryLearnerDirectory;
 import java.io.IOException;
@@ -160,6 +163,74 @@ class SecuredWaitlistServiceTest {
         assertEquals(2, records.size());
         assertEquals(Level.FINE, records.get(0).getLevel(), "successful reads log at DEBUG");
         assertEquals("access decision subject=\"r\" operation=SNAPSHOT target=- outcome=OK", message(0));
+    }
+
+    // ---------------------------------------------------------------- waitlist page and summary (H2-01)
+
+    @Test
+    void waitlistPageAndSummaryDeniedForLearnerAndNoRoles() {
+        seedEnrolledAndWaitlisted();
+        for (Principal p : List.of(LEARNER_A, NO_ROLES)) {
+            records.clear();
+            assertDeniedAndUnchanged(Permission.OFFERING_READ, () -> secured.waitlistPage(p, 0, 50));
+            records.clear();
+            assertDeniedAndUnchanged(Permission.OFFERING_READ, () -> secured.summary(p));
+        }
+    }
+
+    @Test
+    void permissionIsCheckedBeforeThePagingArguments() {
+        seedEnrolledAndWaitlisted();
+        // A learner learns nothing about the arguments: denied before the domain sees them.
+        for (long[] args : new long[][] {{-1, 50}, {0, 0}, {0, 101}, {Long.MIN_VALUE, Integer.MIN_VALUE}}) {
+            records.clear();
+            assertDeniedAndUnchanged(Permission.OFFERING_READ,
+                    () -> secured.waitlistPage(LEARNER_A, args[0], (int) args[1]));
+        }
+        assertTrue(message(0).startsWith("access decision subject=\"a\" operation=WAITLIST_PAGE target=- "), message(0));
+    }
+
+    @Test
+    void waitlistPageAndSummaryAllowedForRegistrarAndAdmin() {
+        seedEnrolledAndWaitlisted();
+        for (Principal staff : List.of(REGISTRAR, ADMIN, p("a", Role.LEARNER, Role.REGISTRAR))) {
+            WaitlistPage page = secured.waitlistPage(staff, 0, 50);
+            assertEquals(WaitlistPageStatus.OK, page.status());
+            assertEquals(List.of("a"), page.learnerIds());
+            assertTrue(page.nextAfter().isEmpty());
+            assertEquals(new OfferingSummary("CS201", 1, 1, 1), secured.summary(staff));
+        }
+        assertEquals(6, offering.calls.get(), "one domain call per secured call");
+        assertEquals(6, records.size(), "one decision line per call");
+        for (LogRecord r : records) {
+            assertEquals(Level.FINE, r.getLevel(), "successful reads log at DEBUG");
+        }
+        assertEquals("access decision subject=\"r\" operation=WAITLIST_PAGE target=- outcome=OK", message(0));
+        assertEquals("access decision subject=\"r\" operation=SUMMARY target=- outcome=OK", message(1));
+    }
+
+    @Test
+    void invalidPagingArgumentsReachTheDomainOnlyForStaffAndChangeNothing() {
+        seedEnrolledAndWaitlisted();
+        State before = state();
+        WaitlistPage page = secured.waitlistPage(ADMIN, 0, 101);
+        assertEquals(WaitlistPageStatus.INVALID_REQUEST, page.status());
+        assertTrue(page.learnerIds().isEmpty());
+        assertEquals(before, state());
+        assertEquals(1, offering.calls.get());
+        assertEquals(1, records.size());
+        assertEquals(Level.FINE, records.get(0).getLevel());
+        assertEquals("access decision subject=\"x\" operation=WAITLIST_PAGE target=- outcome=INVALID_REQUEST", message(0));
+    }
+
+    @Test
+    void readsThroughTheSecuredServiceChangeNothing() {
+        seedEnrolledAndWaitlisted();
+        State before = state();
+        secured.waitlistPage(REGISTRAR, 0, 1);
+        secured.waitlistPage(ADMIN, Long.MAX_VALUE, 100);
+        secured.summary(ADMIN);
+        assertEquals(before, state());
     }
 
     // ---------------------------------------------------------------- enroll
@@ -313,6 +384,8 @@ class SecuredWaitlistServiceTest {
     void nullPrincipalIsRejectedBeforeAnyDomainCall() {
         State before = state();
         assertThrows(NullPointerException.class, () -> secured.snapshot(null));
+        assertThrows(NullPointerException.class, () -> secured.waitlistPage(null, 0, 50));
+        assertThrows(NullPointerException.class, () -> secured.summary(null));
         assertThrows(NullPointerException.class, () -> secured.enroll(null, "a"));
         assertThrows(NullPointerException.class, () -> secured.drop(null, "a"));
         assertThrows(NullPointerException.class, () -> secured.putLearner(null, "a", Set.of()));
@@ -369,6 +442,10 @@ class SecuredWaitlistServiceTest {
         assertOneErrorLine("access decision subject=\"a\" operation=DROP target=\"a\" outcome=ERROR");
         assertSame(boom, assertThrows(IllegalStateException.class, () -> s.snapshot(REGISTRAR)));
         assertOneErrorLine("access decision subject=\"r\" operation=SNAPSHOT target=- outcome=ERROR");
+        assertSame(boom, assertThrows(IllegalStateException.class, () -> s.waitlistPage(REGISTRAR, 0, 50)));
+        assertOneErrorLine("access decision subject=\"r\" operation=WAITLIST_PAGE target=- outcome=ERROR");
+        assertSame(boom, assertThrows(IllegalStateException.class, () -> s.summary(ADMIN)));
+        assertOneErrorLine("access decision subject=\"x\" operation=SUMMARY target=- outcome=ERROR");
         assertSame(boom, assertThrows(IllegalStateException.class, () -> s.putLearner(ADMIN, "n", Set.of())));
         assertOneErrorLine("access decision subject=\"x\" operation=PUT_LEARNER target=\"n\" outcome=ERROR");
     }
@@ -454,6 +531,16 @@ class SecuredWaitlistServiceTest {
         public OfferingSnapshot getSnapshot() {
             return fail();
         }
+
+        @Override
+        public WaitlistPage getWaitlistPage(long after, int limit) {
+            return fail();
+        }
+
+        @Override
+        public OfferingSummary getSummary() {
+            return fail();
+        }
     }
 
     /** Throws the given throwable from registerLearner; the other methods are not used by the secured service. */
@@ -511,6 +598,18 @@ class SecuredWaitlistServiceTest {
         public OfferingSnapshot getSnapshot() {
             calls.incrementAndGet();
             return delegate.getSnapshot();
+        }
+
+        @Override
+        public WaitlistPage getWaitlistPage(long after, int limit) {
+            calls.incrementAndGet();
+            return delegate.getWaitlistPage(after, limit);
+        }
+
+        @Override
+        public OfferingSummary getSummary() {
+            calls.incrementAndGet();
+            return delegate.getSummary();
         }
     }
 

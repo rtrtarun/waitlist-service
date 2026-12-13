@@ -2,6 +2,9 @@ package com.assessment.waitlist.http;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.assessment.waitlist.api.CourseOfferingService;
@@ -9,6 +12,7 @@ import com.assessment.waitlist.api.LearnerRegistry;
 import com.assessment.waitlist.model.DropStatus;
 import com.assessment.waitlist.model.EnrollStatus;
 import com.assessment.waitlist.model.OfferingConfig;
+import com.assessment.waitlist.model.WaitlistPage;
 import com.assessment.waitlist.service.InMemoryCourseOfferingService;
 import com.assessment.waitlist.service.InMemoryLearnerDirectory;
 import java.io.IOException;
@@ -22,6 +26,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -666,7 +672,8 @@ class WaitlistHttpApiTest {
         for (var role : com.assessment.waitlist.security.Role.values()) {
             var p = new com.assessment.waitlist.security.Principal("me", Set.of(role));
             boolean ok = switch (operation) {
-                case "GET /v1/offering" -> com.assessment.waitlist.security.AccessPolicy.canViewOffering(p);
+                case "GET /v1/offering", "GET /v1/offering/waitlist", "GET /v1/offering/summary" ->
+                        com.assessment.waitlist.security.AccessPolicy.canViewOffering(p);
                 case "PUT /v1/offering/enrollments/{learnerId}", "DELETE /v1/offering/enrollments/{learnerId}" ->
                         com.assessment.waitlist.security.AccessPolicy.canActOnEnrollment(p, "me");
                 case "PUT /v1/learners/{learnerId}" -> com.assessment.waitlist.security.AccessPolicy.canManageLearners(p);
@@ -739,5 +746,206 @@ class WaitlistHttpApiTest {
         // 401 and 403 are not documented on the public routes.
         assertTrue(OpenApiContract.validate("GET", "/v1/health", 401, "application/problem+json",
                 "{\"type\":\"t\",\"title\":\"t\",\"status\":401,\"detail\":\"d\",\"code\":\"UNAUTHORIZED\"}", OpenApiContract.WITH_REQUEST_ID).hasErrors());
+    }
+
+    // ---- Paginated waitlist and counts-only summary (H2-01) ----
+
+    private static final String WAITLIST = "/v1/offering/waitlist";
+    private static final String SUMMARY = "/v1/offering/summary";
+
+    /** Capacity 2: e1 and e2 take the seats, then the given learners queue in this order (all as admin). */
+    private void fullOfferingWithQueue(String... queued) throws Exception {
+        learner("e1", "CS101");
+        learner("e2", "CS101");
+        assertEquals(201, call("PUT", "/v1/offering/enrollments/e1").statusCode());
+        assertEquals(201, call("PUT", "/v1/offering/enrollments/e2").statusCode());
+        for (String id : queued) {
+            learner(id, "CS101");
+            assertEquals(202, call("PUT", "/v1/offering/enrollments/" + id).statusCode());
+        }
+    }
+
+    /** The nextAfter of a page body, or null when it is JSON null. */
+    private static String nextAfter(String body) {
+        Matcher m = Pattern.compile("\"nextAfter\":(null|[1-9][0-9]*)\\}$").matcher(body);
+        assertTrue(m.find(), body);
+        return m.group(1).equals("null") ? null : m.group(1);
+    }
+
+    @Test
+    void staffPageThroughTheWaitlistFollowingNextAfter() throws Exception {
+        fullOfferingWithQueue("w1", "w2", "w3", "w4", "w5");
+        for (String token : new String[] {adminToken, registrar}) {
+            HttpResponse<String> first = conforming(token, "GET", WAITLIST + "?limit=2");
+            assertEquals(200, first.statusCode());
+            assertEquals(JSON_TYPE, contentType(first));
+            String cursor = nextAfter(first.body());
+            assertNotNull(cursor);
+            assertEquals("{\"learnerIds\":[\"w1\",\"w2\"],\"nextAfter\":" + cursor + "}", first.body());
+            HttpResponse<String> second = conforming(token, "GET", WAITLIST + "?after=" + cursor + "&limit=2");
+            String cursor2 = nextAfter(second.body());
+            assertNotNull(cursor2);
+            assertEquals("{\"learnerIds\":[\"w3\",\"w4\"],\"nextAfter\":" + cursor2 + "}", second.body());
+            HttpResponse<String> last = conforming(token, "GET", WAITLIST + "?limit=2&after=" + cursor2);
+            assertEquals("{\"learnerIds\":[\"w5\"],\"nextAfter\":null}", last.body());
+        }
+    }
+
+    @Test
+    void aPromotionBetweenTwoPageRequestsNeitherRepeatsNorSkipsAnId() throws Exception {
+        fullOfferingWithQueue("w1", "w2", "w3", "w4");
+        String cursor = nextAfter(call("GET", WAITLIST + "?limit=2").body());
+        assertTrue(call("DELETE", "/v1/offering/enrollments/e1").body().contains("\"promotedLearnerId\":\"w1\""));
+        assertEquals("{\"learnerIds\":[\"w3\",\"w4\"],\"nextAfter\":null}",
+                call("GET", WAITLIST + "?after=" + cursor + "&limit=2").body());
+        assertEquals("{\"learnerIds\":[\"w2\",\"w3\",\"w4\"],\"nextAfter\":null}", call("GET", WAITLIST).body());
+    }
+
+    @Test
+    void withoutALimitAPageHasFiftyIds() throws Exception {
+        String[] queued = new String[60];
+        for (int i = 0; i < queued.length; i++) {
+            queued[i] = String.format("q%02d", i);
+        }
+        fullOfferingWithQueue(queued);
+        HttpResponse<String> first = call("GET", WAITLIST);
+        String cursor = nextAfter(first.body());
+        assertNotNull(cursor);
+        assertEquals(50, first.body().split("\"q", -1).length - 1);
+        assertTrue(first.body().startsWith("{\"learnerIds\":[\"q00\",\"q01\","), first.body());
+        HttpResponse<String> rest = call("GET", WAITLIST + "?after=" + cursor);
+        assertEquals(10, rest.body().split("\"q", -1).length - 1);
+        assertTrue(rest.body().startsWith("{\"learnerIds\":[\"q50\","), rest.body());
+        assertNull(nextAfter(rest.body()));
+    }
+
+    @Test
+    void limitAndAfterBoundsOverHttp() throws Exception {
+        fullOfferingWithQueue("w1", "w2", "w3");
+        HttpResponse<String> one = call("GET", WAITLIST + "?limit=1");
+        assertEquals(200, one.statusCode());
+        assertTrue(one.body().startsWith("{\"learnerIds\":[\"w1\"],\"nextAfter\":"), one.body());
+        assertNotNull(nextAfter(one.body()));
+        assertEquals("{\"learnerIds\":[\"w1\",\"w2\",\"w3\"],\"nextAfter\":null}",
+                call("GET", WAITLIST + "?limit=100&after=0").body());
+        String before = call("GET", "/v1/offering").body();
+        for (String query : new String[] {"limit=0", "limit=101", "limit=-1", "limit=abc", "limit=", "limit",
+                "limit=1.5", "limit=%2B5", "limit=%D9%A5", "limit=2147483648", "limit=99999999999999999999",
+                "limit=5&limit=5", "limit=1&limit=100", "after=-1", "after=abc", "after=", "after=1&after=1",
+                "after=1&%61fter=1", "after=9223372036854775808", "after=0&limit=0", "limit=SECRET-VALUE-42"}) {
+            HttpResponse<String> res = asTemplate(adminToken, "GET", WAITLIST + "?" + query, WAITLIST);
+            assertEquals(400, res.statusCode(), query);
+            assertProblem(res, 400, "Bad Request", "BAD_REQUEST", WaitlistHttpServer.INVALID_PAGING_DETAIL);
+        }
+        assertEquals(before, call("GET", "/v1/offering").body(), "a rejected page request changes nothing");
+    }
+
+    @Test
+    void anAfterPastTheEndIsAnEmptyLastPageAndOtherParametersAreIgnored() throws Exception {
+        fullOfferingWithQueue("w1", "w2");
+        assertEquals("{\"learnerIds\":[],\"nextAfter\":null}",
+                call("GET", WAITLIST + "?after=9223372036854775807").body());
+        // Names are case-sensitive: LIMIT is not limit, so the default page applies.
+        assertEquals("{\"learnerIds\":[\"w1\",\"w2\"],\"nextAfter\":null}",
+                call("GET", WAITLIST + "?LIMIT=1&learnerId=a&sub=b&role=ADMIN").body());
+    }
+
+    @Test
+    void anEmptyWaitlistIsAnEmptyLastPage() throws Exception {
+        assertEquals("{\"learnerIds\":[],\"nextAfter\":null}", call("GET", WAITLIST).body());
+        assertEquals("{\"offeringId\":\"CS201\",\"capacity\":2,\"enrolledCount\":0,\"waitlistedCount\":0,"
+                + "\"availableSeats\":2}", call("GET", SUMMARY).body());
+    }
+
+    @Test
+    void summaryOverHttpCarriesCountsAndNoIds() throws Exception {
+        fullOfferingWithQueue("w1", "w2", "w3");
+        String expected = "{\"offeringId\":\"CS201\",\"capacity\":2,\"enrolledCount\":2,\"waitlistedCount\":3,"
+                + "\"availableSeats\":0}";
+        for (String token : new String[] {adminToken, registrar}) {
+            HttpResponse<String> res = conforming(token, "GET", SUMMARY);
+            assertEquals(200, res.statusCode());
+            assertEquals(JSON_TYPE, contentType(res));
+            assertEquals(expected, res.body());
+        }
+        assertEquals(expected, call("GET", SUMMARY + "?limit=0&after=x").body(), "the summary takes no parameters");
+    }
+
+    @Test
+    void learnersAndCallersWithoutARoleGet403WhateverTheParameters() throws Exception {
+        fullOfferingWithQueue("w1");
+        // w1 is on the waitlist itself: being listed gives no right to read the list.
+        for (String token : new String[] {learnerA, HttpTestAuth.token("w1", "LEARNER"), HttpTestAuth.token("a"),
+                HttpTestAuth.token("a", "SUPERUSER")}) {
+            assert403(conforming(token, "GET", WAITLIST));
+            assert403(conforming(token, "GET", WAITLIST + "?after=1&limit=100"));
+            assert403(conforming(token, "GET", SUMMARY));
+            for (String query : new String[] {"limit=0", "limit=abc", "limit=1&limit=2", "after=-1"}) {
+                assert403(asTemplate(token, "GET", WAITLIST + "?" + query, WAITLIST));
+            }
+        }
+    }
+
+    @Test
+    void withoutAValidTokenTheNewRoutesAre401WhateverTheParameters() throws Exception {
+        for (String path : new String[] {WAITLIST, SUMMARY, WAITLIST + "?limit=2&after=1"}) {
+            assert401(conforming(null, "GET", path), UNAUTH);
+            assert401(conforming(adminToken + "x", "GET", path), INVALID);
+        }
+        assert401(asTemplate(null, "GET", WAITLIST + "?limit=0", WAITLIST), UNAUTH);
+        assert401(asTemplate("garbage", "GET", WAITLIST + "?limit=abc", WAITLIST), INVALID);
+    }
+
+    @Test
+    void otherMethodsOnTheNewRoutesAre401Then405AndNeighboursAre404() throws Exception {
+        for (String path : new String[] {WAITLIST, SUMMARY}) {
+            for (String method : new String[] {"POST", "PUT", "DELETE"}) {
+                HttpResponse<String> none = sendAs(null, method, path);
+                OpenApiContract.assertUndocumented("validation.request.operation.notAllowed", method, path,
+                        none.statusCode(), contentType(none), none.body());
+                assert401(none, UNAUTH);
+                HttpResponse<String> res = sendAs(learnerA, method, path);
+                OpenApiContract.assertUndocumented("validation.request.operation.notAllowed", method, path,
+                        res.statusCode(), contentType(res), res.body());
+                assertEquals(405, res.statusCode());
+                assertEquals("GET", res.headers().firstValue("Allow").orElse(null));
+                assertProblem(res, 405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Allowed: GET");
+            }
+        }
+        for (String path : new String[] {WAITLIST + "/", SUMMARY + "/x", "/v1/offering/Waitlist",
+                "/v1/offering/%77aitlist", "/v1/offering/enrollments"}) {
+            HttpResponse<String> res = sendAs(adminToken, "GET", path);
+            assertEquals(404, res.statusCode(), path);
+            assertProblem(res, 404, "Not Found", "NOT_FOUND", "No such resource.");
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked") // the parser's Schema type is raw
+    void theSnapshotListsAreDeprecatedInFavourOfTheNewRoutesAndTheBoundsMatchTheCode() {
+        var api = OpenApiContract.parse(OpenApiContract.specText()).getOpenAPI();
+        java.util.Map<String, io.swagger.v3.oas.models.media.Schema<?>> props =
+                api.getComponents().getSchemas().get("OfferingSnapshot").getProperties();
+        for (String list : new String[] {"enrolledIds", "waitlistIds"}) {
+            assertEquals(Boolean.TRUE, props.get(list).getDeprecated(), list);
+            assertTrue(props.get(list).getDescription().contains("GET /v1/offering/summary"), list);
+        }
+        assertTrue(props.get("waitlistIds").getDescription().contains("GET /v1/offering/waitlist"));
+        for (String field : new String[] {"offeringId", "capacity", "availableSeats"}) {
+            assertNotEquals(Boolean.TRUE, props.get(field).getDeprecated(), field);
+        }
+        var snapshot = api.getPaths().get("/v1/offering").getGet();
+        assertNotEquals(Boolean.TRUE, snapshot.getDeprecated(), "only the lists are deprecated, not the operation");
+        assertTrue(snapshot.getDescription().contains("GET /v1/offering/summary")
+                && snapshot.getDescription().contains("GET /v1/offering/waitlist"), snapshot.getDescription());
+        var limit = api.getPaths().get(WAITLIST).getGet().getParameters().stream()
+                .filter(p -> p.getName().equals("limit")).findFirst().orElseThrow().getSchema();
+        assertEquals(1, limit.getMinimum().intValue());
+        assertEquals(WaitlistPage.MAX_LIMIT, limit.getMaximum().intValue());
+        assertEquals(String.valueOf(WaitlistHttpServer.DEFAULT_PAGE_LIMIT), String.valueOf(limit.getDefault()));
+        java.util.Map<String, io.swagger.v3.oas.models.media.Schema<?>> page =
+                api.getComponents().getSchemas().get("WaitlistPage").getProperties();
+        assertEquals(WaitlistPage.MAX_LIMIT, page.get("learnerIds").getMaxItems().intValue());
+        assertTrue(api.getPaths().get(WAITLIST).getGet().getDescription().contains("400 problem+json"));
     }
 }

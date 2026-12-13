@@ -12,7 +12,7 @@ info:
 
     Error media types: domain outcomes (EnrollResult and DropResult, including their 400, 404, 409
     and 422) are application/json and clients read the body status field. Every other error (learner
-    setup validation 400, 401 with a WWW-Authenticate header, 403, unknown path 404, 405 with an Allow header, 500) is RFC 9457
+    setup and waitlist paging validation 400, 401 with a WWW-Authenticate header, 403, unknown path 404, 405 with an Allow header, 500) is RFC 9457
     application/problem+json with the Problem schema. A malformed request URI (for example a bad
     percent-escape) can receive a plain-HTML 400 from the server itself, before the application runs.
 
@@ -50,7 +50,12 @@ paths:
       tags: [Offering]
       operationId: getOffering
       summary: Point-in-time snapshot of enrolled learners, waitlist and free seats
-      description: 'Roles: REGISTRAR, ADMIN. A LEARNER receives 403.'
+      description: >
+        Roles: REGISTRAR, ADMIN. A LEARNER receives 403.
+
+        Deprecated lists: enrolledIds and waitlistIds put every id in one response, so the body grows with the
+        waitlist. Use GET /v1/offering/summary for the counts and GET /v1/offering/waitlist for the waitlist, one
+        page at a time. The behaviour of this operation is unchanged.
       responses:
         '200':
           description: Snapshot
@@ -61,6 +66,87 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OfferingSnapshot'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /v1/offering/waitlist:
+    get:
+      tags: [Offering]
+      operationId: getWaitlistPage
+      summary: One page of the waitlist, in FIFO order
+      description: >
+        Keyset pagination. Returns the learner ids that wait after the cursor `after`, earliest first, at most
+        `limit` of them, and `nextAfter`: pass it as `after` to read the next page; it is null on the last page.
+        The cursor does not shift when learners ahead of it leave the waitlist (promotion or drop), so no id is
+        repeated or skipped because of that; learners who join later appear at the end. A skipped-but-retained
+        learner (ineligible at a promotion) stays listed in its place. Read-only. Parameters are checked after the
+        role check: a value that is not a plain decimal number, is out of range or is given more than once gets
+        400 problem+json with a fixed detail text that never repeats the value. Other query parameters are ignored.
+
+        Roles: REGISTRAR, ADMIN. A LEARNER receives 403.
+      parameters:
+        - name: after
+          in: query
+          required: false
+          description: >
+            Cursor, exclusive: the nextAfter of the previous page. Omit it (or send 0) to start at the head of the
+            waitlist. Opaque: only a value returned as nextAfter is meaningful.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            example: 0
+        - name: limit
+          in: query
+          required: false
+          description: Page size, 1 to 100.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+            default: 50
+            example: 50
+      responses:
+        '200':
+          description: A page of the waitlist (possibly empty)
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WaitlistPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /v1/offering/summary:
+    get:
+      tags: [Offering]
+      operationId: getOfferingSummary
+      summary: Counts of enrolled and waitlisted learners and free seats, without any learner id
+      description: >
+        Constant-size replacement for the counts in GET /v1/offering. Read-only. Query parameters are ignored.
+
+        Roles: REGISTRAR, ADMIN. A LEARNER receives 403.
+      responses:
+        '200':
+          description: Summary
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OfferingSummary'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -450,13 +536,54 @@ components:
           minimum: 0
         enrolledIds:
           type: array
+          deprecated: true
+          description: >
+            Deprecated: every enrolled id in one response. Use GET /v1/offering/summary for the count.
           items:
             type: string
         waitlistIds:
           type: array
-          description: Head of the array is first in line.
+          deprecated: true
+          description: >
+            Head of the array is first in line. Deprecated: the whole waitlist in one response, so it grows
+            without bound. Use GET /v1/offering/waitlist (paged) for the ids and GET /v1/offering/summary for
+            the count.
           items:
             type: string
+    WaitlistPage:
+      type: object
+      required: [learnerIds, nextAfter]
+      properties:
+        learnerIds:
+          type: array
+          description: Waitlisted learner ids in FIFO order; the head of the array is earliest in line. At most limit ids.
+          maxItems: 100
+          items:
+            type: string
+        nextAfter:
+          type: integer
+          format: int64
+          minimum: 1
+          nullable: true
+          description: The after value for the next page; null when no learner waited behind this page.
+    OfferingSummary:
+      type: object
+      required: [offeringId, capacity, enrolledCount, waitlistedCount, availableSeats]
+      properties:
+        offeringId:
+          type: string
+        capacity:
+          type: integer
+          minimum: 1
+        enrolledCount:
+          type: integer
+          minimum: 0
+        waitlistedCount:
+          type: integer
+          minimum: 0
+        availableSeats:
+          type: integer
+          minimum: 0
     Learner:
       type: object
       required: [learnerId, completedCourses]
