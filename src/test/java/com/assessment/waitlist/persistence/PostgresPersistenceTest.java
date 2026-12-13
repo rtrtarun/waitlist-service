@@ -53,7 +53,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.function.Executable;
 import org.postgresql.util.PSQLException;
 
@@ -61,14 +61,16 @@ import org.postgresql.util.PSQLException;
  * PostgreSQL-specific integration tests (test-strategy 6.3): restart persistence, definition drift, migration,
  * two service instances over one database, store unavailable, and the primary-key backstop.
  *
- * <p>Enabled like {@link PostgresCourseOfferingServiceTest}: only when TEST_DATABASE_URL is set, for example by
- * {@code docker compose --profile test run --rm tests}. The tables are truncated before and after every test, and
+ * <p>Enabled like {@link PostgresCourseOfferingServiceTest}: against TEST_DATABASE_URL (for example from
+ * {@code docker compose --profile test run --rm tests}) or a Testcontainers PostgreSQL, else skipped with a message. The tables are truncated before and after every test, and
  * every pool a test opens is closed after it, so the next test class starts from an empty database. Migration
  * tests use a throwaway schema (dropped afterwards) so they start from a truly empty catalog.
  */
-@EnabledIfEnvironmentVariable(named = "TEST_DATABASE_URL", matches = ".+")
+@ExtendWith(TestDatabaseEnv.Condition.class)
 class PostgresPersistenceTest {
-    private static final String URL = System.getenv("TEST_DATABASE_URL");
+    private static String url() {
+        return TestDatabaseEnv.url();
+    }
 
     private static String user() {
         return TestDatabaseEnv.user();
@@ -102,7 +104,7 @@ class PostgresPersistenceTest {
 
     @BeforeAll
     static void openAdminPool() {
-        admin = Database.createPool(URL, user(), password(), 2);
+        admin = Database.createPool(url(), user(), password(), 2);
         Database.migrate(admin);
     }
 
@@ -133,7 +135,7 @@ class PostgresPersistenceTest {
 
     @Test
     void stateAndQueueOrderSurviveRestartAndDropThenPromotesFirstEligibleWaitlistedLearner() {
-        HikariDataSource poolA = openPool(URL, 4);
+        HikariDataSource poolA = openPool(url(), 4);
         Database.migrate(poolA);
         PostgresLearnerDirectory directoryA = new PostgresLearnerDirectory(poolA);
         PostgresCourseOfferingService serviceA = new PostgresCourseOfferingService(poolA, CONFIG, directoryA);
@@ -153,7 +155,7 @@ class PostgresPersistenceTest {
         poolA.close(); // instance A stops: nothing of it survives in this JVM except the database
         assertTrue(poolA.isClosed());
 
-        HikariDataSource poolB = openPool(URL, 4);
+        HikariDataSource poolB = openPool(url(), 4);
         Database.migrate(poolB);
         PostgresLearnerDirectory directoryB = new PostgresLearnerDirectory(poolB);
         PostgresCourseOfferingService serviceB = new PostgresCourseOfferingService(poolB, CONFIG, directoryB);
@@ -194,7 +196,7 @@ class PostgresPersistenceTest {
 
     /** Starts with CONFIG, then with {@code drifted}: the second start must fail and change nothing. */
     private IllegalStateException assertDriftRefused(OfferingConfig drifted) throws SQLException {
-        HikariDataSource ds = openPool(URL, 4);
+        HikariDataSource ds = openPool(url(), 4);
         PostgresLearnerDirectory directory = new PostgresLearnerDirectory(ds);
         PostgresCourseOfferingService running = new PostgresCourseOfferingService(ds, CONFIG, directory);
         directory.registerLearner("e1", Set.of(PREREQ));
@@ -205,7 +207,7 @@ class PostgresPersistenceTest {
                 () -> new PostgresCourseOfferingService(ds, drifted, directory));
         assertNotNull(refused.getMessage());
         assertTrue(refused.getMessage().contains(OFFERING), "message must name the offering");
-        assertNoCredentials(refused, password(), URL);
+        assertNoCredentials(refused, password(), url());
 
         try (Connection c = admin.getConnection(); PreparedStatement ps = c.prepareStatement(
                 "SELECT capacity, prerequisites FROM offerings WHERE offering_id = ?")) {
@@ -473,7 +475,7 @@ class PostgresPersistenceTest {
 
     @Test
     void unreachableStoreFailsWithOfferingStoreExceptionWithoutCredentialsAndChangesNothing() {
-        HikariDataSource healthy = openPool(URL, 4);
+        HikariDataSource healthy = openPool(url(), 4);
         PostgresLearnerDirectory directory = new PostgresLearnerDirectory(healthy);
         PostgresCourseOfferingService service = new PostgresCourseOfferingService(healthy, CONFIG, directory);
         for (String id : List.of("e1", "e2", "e3", "w1", "n1")) {
@@ -501,12 +503,12 @@ class PostgresPersistenceTest {
                 () -> new PostgresCourseOfferingService(unreachable, CONFIG, new PostgresLearnerDirectory(unreachable)));
         for (Executable op : operations) {
             OfferingStoreException e = assertThrows(OfferingStoreException.class, op);
-            assertNoCredentials(e, badPassword, badUrl, password(), URL);
+            assertNoCredentials(e, badPassword, badUrl, password(), url());
         }
         // Startup with the production pool factory fails fast as well, also without credentials.
         RuntimeException startup = assertThrows(RuntimeException.class,
                 () -> Database.createPool(badUrl, user(), badPassword, 1).close());
-        assertNoCredentials(startup, badPassword, badUrl, password(), URL);
+        assertNoCredentials(startup, badPassword, badUrl, password(), url());
 
         assertEquals(before, service.getSnapshot());
         assertTrue(directory.findLearner("n2").isEmpty());
@@ -518,7 +520,7 @@ class PostgresPersistenceTest {
 
     @Test
     void databasePrimaryKeyRejectsADuplicateRegistrationInsertedBehindTheService() throws SQLException {
-        HikariDataSource ds = openPool(URL, 2);
+        HikariDataSource ds = openPool(url(), 2);
         PostgresLearnerDirectory directory = new PostgresLearnerDirectory(ds);
         PostgresCourseOfferingService service = new PostgresCourseOfferingService(ds, CONFIG, directory);
         directory.registerLearner("a", Set.of(PREREQ));
@@ -559,7 +561,7 @@ class PostgresPersistenceTest {
     private Instance[] twoInstances(OfferingConfig config) throws SQLException {
         Instance[] instances = new Instance[2];
         for (int i = 0; i < 2; i++) {
-            HikariDataSource ds = openPool(URL, BURST_POOL_SIZE);
+            HikariDataSource ds = openPool(url(), BURST_POOL_SIZE);
             warm(ds);
             Database.migrate(ds);
             PostgresLearnerDirectory directory = new PostgresLearnerDirectory(ds);
@@ -645,7 +647,7 @@ class PostgresPersistenceTest {
     }
 
     private static String schemaUrl(String schema) {
-        return URL + (URL.contains("?") ? "&" : "?") + "currentSchema=" + schema;
+        return url() + (url().contains("?") ? "&" : "?") + "currentSchema=" + schema;
     }
 
     /** Relation name to oid for every table, index and sequence in the schema. */

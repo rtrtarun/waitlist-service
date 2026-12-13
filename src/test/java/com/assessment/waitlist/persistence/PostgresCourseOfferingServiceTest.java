@@ -11,19 +11,20 @@ import java.sql.Statement;
 import java.util.Set;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 /**
- * Runs the full shared behavioral suite against PostgreSQL. Enabled only when TEST_DATABASE_URL is set
- * (e.g. via `docker compose --profile test run --rm tests`). Uses TRUNCATE: point it at a scratch database.
+ * Runs the full shared behavioral suite against PostgreSQL. Uses TRUNCATE, so it runs only against a scratch
+ * database: the one named by TEST_DATABASE_URL (e.g. via `docker compose --profile test run --rm tests`) or, when
+ * that is unset, a throwaway Testcontainers PostgreSQL. With neither it is skipped with a message (TestDatabaseEnv).
  */
-@EnabledIfEnvironmentVariable(named = "TEST_DATABASE_URL", matches = ".+")
+@ExtendWith(TestDatabaseEnv.Condition.class)
 class PostgresCourseOfferingServiceTest extends CourseOfferingServiceTest {
     private static HikariDataSource ds;
 
     @BeforeAll
     static void openPool() {
-        ds = Database.createPool(System.getenv("TEST_DATABASE_URL"),
+        ds = Database.createPool(TestDatabaseEnv.url(),
                 TestDatabaseEnv.user(), TestDatabaseEnv.password(), 10);
         Database.migrate(ds);
     }

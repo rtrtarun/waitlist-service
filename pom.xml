@@ -77,6 +77,13 @@
       <version>2.46.1</version>
       <scope>test</scope>
     </dependency>
+    <!-- H2-06: throwaway PostgreSQL container for the persistence tests when TEST_DATABASE_URL is unset. -->
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>testcontainers-postgresql</artifactId>
+      <version>2.0.5</version>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>
