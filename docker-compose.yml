@@ -30,6 +30,9 @@ services:
       AUTH_AUDIENCE: ${AUTH_AUDIENCE:?set AUTH_AUDIENCE in .env (see .env.example)}
       AUTH_HMAC_SECRET: ${AUTH_HMAC_SECRET:?set AUTH_HMAC_SECRET in .env (see .env.example)}
       AUTH_ROLES_CLAIM: ${AUTH_ROLES_CLAIM:-roles}
+      # Telemetry (H2-03): off while empty (no agent, nothing exported). With the local collector:
+      #   OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 docker compose --profile observability up -d --build
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/v1/health/ready || exit 1"]
       interval: 10s
@@ -39,6 +42,15 @@ services:
     ports:
       # Loopback only: the dev-token setup (shared HMAC secret) must not be reachable from the network.
       - "127.0.0.1:8080:8080"
+
+  # Local OTLP collector (H2-03): prints the api's logs, metrics and traces (docker compose logs otel-collector).
+  # Reachable only on the Compose network; no host ports.
+  otel-collector:
+    profiles: ["observability"]
+    image: otel/opentelemetry-collector:0.167.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
 
   # Throwaway database for the test suite (TRUNCATEs tables), isolated from the app's db.
   testdb:

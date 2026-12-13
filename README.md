@@ -205,8 +205,13 @@ The service reads **environment variables** only. Docker Compose sets them from 
 | `AUTH_HMAC_SECRET` | none | Development: HS256 shared secret, at least 32 bytes. Set this **or** `AUTH_JWKS_URL`, never both. Compose requires it |
 | `AUTH_JWKS_URL` | none | Production: an `https://` JWKS endpoint (RS256 or ES256 keys). Not set by the bundled Compose file |
 | `AUTH_ROLES_CLAIM` | `roles` | Where the token carries its roles: a claim name or a JSON Pointer such as `/realm_access/roles` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | empty (off) | Telemetry: when set, the OpenTelemetry Java agent is attached and exports logs, metrics and traces over OTLP to this endpoint (use https in production). Empty means no agent and no export |
+| `OTEL_EXPORTER_OTLP_HEADERS` | none | Telemetry: auth headers for the collector, if it needs them. A secret: set it in the environment only, never in a file or log |
+| `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | `course-waitlist-service`, `service.version` from `VERSION` | Telemetry resource; any other standard `OTEL_*` variable also applies |
 
 The API refuses to start, with a message that names the variable and never its value, if the issuer or audience is missing, if both or neither of `AUTH_JWKS_URL` and `AUTH_HMAC_SECRET` is set, if the secret is shorter than 32 bytes, or if the JWKS URL is not `https`. Details: [security-design.md section 4.5](docs/security-design.md#45-configuration-fail-fast-at-startup).
+
+**Telemetry (OTLP).** Logs, metrics and traces leave the service over OTLP using the [OpenTelemetry Java agent](https://opentelemetry.io/docs/zero-code/java/agent/) (pinned, checksum-verified in the image build) and the OpenTelemetry API. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to turn it on; with it unset the image runs the plain JVM and exports nothing. Custom metrics: `waitlist.enroll.requests{status}`, `waitlist.drop.requests{status}`, `waitlist.promotions`, `waitlist.skipped_learners` and the histogram `waitlist.http.server.duration` by route template; the agent adds HikariCP and JVM metrics and JDBC spans. No learner ids, subjects, tokens or raw paths are used as attributes or labels. To see it locally: `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 docker compose --profile observability up -d --build`, then read the collector's debug output with `docker compose logs otel-collector`. If the collector is unreachable, requests are not affected, but the agent writes an error with a stack trace to standard error for each failed export batch.
 
 ### Running the service
 
@@ -405,7 +410,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 1. **Deprecated lists**: `GET /v1/offering` still returns both lists (deprecated); the waitlist is paged at `GET /v1/offering/waitlist` and counted at `GET /v1/offering/summary`. Removing the lists is an owner decision.
 2. **End-to-end suite** (T-07), **coverage and mutation gates** (T-08), test documentation sync (T-10), **performance figures** (T-09).
 3. **Learner self-status** (S1-10, waits for owner decision O2).
-4. **After submission**: metrics, JSON logs with request ids, Flyway, idempotency keys, database least privilege.
+4. **After submission**: Flyway, idempotency keys, database least privilege.
 
 **Known issues**
 

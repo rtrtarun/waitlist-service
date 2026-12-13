@@ -6,6 +6,7 @@ import com.assessment.waitlist.logging.RequestContext;
 import com.assessment.waitlist.logging.RequestIds;
 import com.assessment.waitlist.model.WaitlistPage;
 import com.assessment.waitlist.model.WaitlistPageStatus;
+import com.assessment.waitlist.observability.Telemetry;
 import com.assessment.waitlist.security.AccessDeniedException;
 import com.assessment.waitlist.security.AuthenticationException;
 import com.assessment.waitlist.security.LogSanitizer;
@@ -46,6 +47,7 @@ public final class WaitlistHttpServer {
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     private final StoreReadiness readiness;
+    private final Telemetry telemetry;
 
     /** A store that is always ready (state in this process, or a test that does not exercise readiness). */
     public WaitlistHttpServer(TokenVerifier verifier, SecuredWaitlistService secured,
@@ -53,11 +55,18 @@ public final class WaitlistHttpServer {
         this(verifier, secured, () -> true, address);
     }
 
+    /** Records telemetry into {@link Telemetry#global()}: the OpenTelemetry agent's SDK if attached, else a no-op. */
     public WaitlistHttpServer(TokenVerifier verifier, SecuredWaitlistService secured, StoreReadiness readiness,
                               InetSocketAddress address) throws IOException {
+        this(verifier, secured, readiness, address, Telemetry.global());
+    }
+
+    public WaitlistHttpServer(TokenVerifier verifier, SecuredWaitlistService secured, StoreReadiness readiness,
+                              InetSocketAddress address, Telemetry telemetry) throws IOException {
         this.verifier = Objects.requireNonNull(verifier);
         this.secured = Objects.requireNonNull(secured);
         this.readiness = Objects.requireNonNull(readiness);
+        this.telemetry = Objects.requireNonNull(telemetry);
         this.server = HttpServer.create(address, 0);
         this.server.createContext("/", this::handle);
         this.server.setExecutor(executor);
@@ -82,7 +91,11 @@ public final class WaitlistHttpServer {
         // answer, so every response this handler writes (2xx to 5xx, public routes included) echoes it.
         String requestId = RequestIds.resolve(ex.getRequestHeaders().get(RequestIds.HEADER));
         ex.getResponseHeaders().set(RequestIds.HEADER, requestId);
-        try (RequestContext ignored = RequestContext.open(requestId)) {
+        // The request's SERVER span (H2-03) is current while it is served, so every log line carries its trace id. Its
+        // name and attributes come from the same fixed sets as the access line.
+        try (RequestContext ignored = RequestContext.open(requestId);
+             Telemetry.ServerRequest span = telemetry.startServerRequest(safeMethod(ex.getRequestMethod()),
+                     Route.of(ex.getRequestURI().getRawPath()).template, ex.getRequestHeaders())) {
             Route route = Route.UNMATCHED;
             // The exchange is closed only after the response (or the 500) has been sent.
             try {
@@ -97,6 +110,7 @@ public final class WaitlistHttpServer {
                 internalError(ex);
             } finally {
                 try {
+                    span.setStatus(ex.getResponseCode());
                     logAccess(ex, route, startNanos);
                 } finally {
                     ex.close();
@@ -234,9 +248,11 @@ public final class WaitlistHttpServer {
                 case ENROLLMENT -> {
                     if (method.equals("PUT")) {
                         var result = secured.enroll(principal, learnerId);
+                        telemetry.recordEnroll(result);
                         send(ex, HttpStatusMapper.forEnroll(result.status()), Json.enrollResult(result));
                     } else {
                         var result = secured.drop(principal, learnerId);
+                        telemetry.recordDrop(result);
                         send(ex, HttpStatusMapper.forDrop(result.status()), Json.dropResult(result));
                     }
                 }

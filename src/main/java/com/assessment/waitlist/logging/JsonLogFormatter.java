@@ -1,5 +1,7 @@
 package com.assessment.waitlist.logging;
 
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
 import java.util.Map;
 import java.util.logging.Formatter;
 import java.util.logging.Level;
@@ -8,8 +10,9 @@ import java.util.logging.LogRecord;
 /**
  * Formats a log record as exactly one JSON object on one line: {@code time} (ISO-8601 UTC), {@code level},
  * {@code logger}, {@code message}, then {@code requestId} and {@code subject} when {@link RequestContext} knows them,
- * then the members of any {@link LogFields} argument, then {@code exception} (the class name only) when a throwable
- * was attached. A stack trace or exception message is never written (README rule 5).
+ * then {@code trace_id} and {@code span_id} (OpenTelemetry, lower-case hex) when a span is current on the logging
+ * thread, then the members of any {@link LogFields} argument, then {@code exception} (the class name only) when a
+ * throwable was attached. A stack trace or exception message is never written (README rule 5).
  *
  * <p>Every string is escaped so the output is valid JSON whatever it contains and can never span two lines: quote,
  * backslash, every control character, the Unicode line and paragraph separators, format characters and unpaired
@@ -40,6 +43,13 @@ public final class JsonLogFormatter extends Formatter {
         if (subject != null) {
             out.append(",\"subject\":");
             string(out, subject);
+        }
+        SpanContext span = Span.current().getSpanContext(); // H2-03: correlates the line with its trace
+        if (span.isValid()) {
+            out.append(",\"trace_id\":");
+            string(out, span.getTraceId());
+            out.append(",\"span_id\":");
+            string(out, span.getSpanId());
         }
         Object[] parameters = record.getParameters();
         if (parameters != null) {

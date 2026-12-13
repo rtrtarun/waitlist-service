@@ -8,6 +8,7 @@ import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
 import com.assessment.waitlist.model.WaitlistPage;
+import com.assessment.waitlist.observability.Telemetry;
 import java.lang.System.Logger.Level;
 import java.util.Objects;
 import java.util.Set;
@@ -26,7 +27,12 @@ import java.util.function.Supplier;
  * successful reads at DEBUG; a failed delegate logs at INFO ({@code INVALID_REQUEST}) or WARNING ({@code ERROR})
  * whatever the operation.
  *
- * <p>Stateless apart from its two final delegates, so it is thread-safe whenever they are. The policy check reads only
+ * <p>Tracing (H2-03): each decision is also an INTERNAL span {@code SecuredWaitlistService.<OPERATION>} (around the
+ * delegate when allowed, instant when denied) labelled with the same operation and outcome words as the decision line
+ * and the missing permission on a denial: closed sets only, never the subject, the target or an exception message.
+ * A no-op unless the OpenTelemetry agent (or a test SDK) is installed.
+ *
+ * <p>Stateless apart from its final delegates, so it is thread-safe whenever they are. The policy check reads only
  * the immutable principal and the target id, never mutable state, so nothing it checked can change before the
  * delegate runs.
  */
@@ -41,12 +47,22 @@ public final class SecuredWaitlistService {
         SNAPSHOT, WAITLIST_PAGE, SUMMARY, ENROLL, DROP, PUT_LEARNER
     }
 
+    /** Span name prefix; the operation's enum name completes it. */
+    private static final String SPAN_PREFIX = "SecuredWaitlistService.";
+
     private final CourseOfferingService offering;
     private final LearnerRegistry learners;
+    private final Telemetry telemetry;
 
+    /** Traces into {@link Telemetry#global()}: the OpenTelemetry agent's SDK if attached, else a no-op. */
     public SecuredWaitlistService(CourseOfferingService offering, LearnerRegistry learners) {
+        this(offering, learners, Telemetry.global());
+    }
+
+    public SecuredWaitlistService(CourseOfferingService offering, LearnerRegistry learners, Telemetry telemetry) {
         this.offering = Objects.requireNonNull(offering, "offering must not be null");
         this.learners = Objects.requireNonNull(learners, "learners must not be null");
+        this.telemetry = Objects.requireNonNull(telemetry, "telemetry must not be null");
     }
 
     /** Offering snapshot; needs {@link Permission#OFFERING_READ}. */
@@ -123,9 +139,13 @@ public final class SecuredWaitlistService {
         Objects.requireNonNull(principal, "principal must not be null");
     }
 
-    private static AccessDeniedException deny(Principal principal, Operation operation, String target,
-                                              Permission missing) {
-        log(Level.INFO, principal, operation, target, "DENIED permission=" + missing.name());
+    private AccessDeniedException deny(Principal principal, Operation operation, String target, Permission missing) {
+        Telemetry.OperationSpan span = telemetry.startOperation(SPAN_PREFIX + operation.name(), operation.name());
+        try {
+            log(Level.INFO, principal, operation, target, "DENIED permission=" + missing.name());
+        } finally {
+            span.denied(missing.name());
+        }
         return new AccessDeniedException(missing);
     }
 
@@ -134,24 +154,40 @@ public final class SecuredWaitlistService {
      * {@code successLevel}. If anything throws (the delegate, or labelling its result), the line is still written once,
      * whatever the operation: {@code INVALID_REQUEST} at INFO for an IllegalArgumentException, {@code ERROR} at
      * WARNING for any other Throwable (including an Error or an undeclared checked exception). The throwable is
-     * rethrown unchanged; its message is never logged, as it may carry an unsanitized id.
+     * rethrown unchanged; its message is never logged, as it may carry an unsanitized id. The operation span covers
+     * the delegate and ends with the same outcome word (and only the throwable's class name).
      */
-    private static <T> T run(Principal principal, Operation operation, String target, Level successLevel,
-                             Supplier<T> delegate, Function<T, String> outcome) {
+    private <T> T run(Principal principal, Operation operation, String target, Level successLevel,
+                      Supplier<T> delegate, Function<T, String> outcome) {
+        Telemetry.OperationSpan span = telemetry.startOperation(SPAN_PREFIX + operation.name(), operation.name());
         T result;
         String label;
         try {
             result = delegate.get();
             label = outcome.apply(result);
         } catch (IllegalArgumentException e) {
-            log(Level.INFO, principal, operation, target, "INVALID_REQUEST");
+            decided(span, e, Level.INFO, principal, operation, target, "INVALID_REQUEST");
             throw e;
         } catch (Throwable t) {
-            log(Level.WARNING, principal, operation, target, "ERROR");
+            decided(span, t, Level.WARNING, principal, operation, target, "ERROR");
             throw t; // precise rethrow: unchanged, no wrapping
         }
-        log(successLevel, principal, operation, target, label);
+        decided(span, null, successLevel, principal, operation, target, label);
         return result;
+    }
+
+    /** Writes the decision line while the operation span is current, then ends the span with the same outcome. */
+    private static void decided(Telemetry.OperationSpan span, Throwable failure, Level level, Principal principal,
+                                Operation operation, String target, String outcome) {
+        try {
+            log(level, principal, operation, target, outcome);
+        } finally {
+            if (failure == null) {
+                span.succeeded(outcome);
+            } else {
+                span.failed(outcome, failure);
+            }
+        }
     }
 
     private static void log(Level level, Principal principal, Operation operation, String target, String outcome) {

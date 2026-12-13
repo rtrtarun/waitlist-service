@@ -17,7 +17,7 @@ Status: **In progress.** Designed here and built by milestone T in `docs/impleme
 | PostgreSQL integration | `PostgresPersistenceTest` (10): restart, definition drift, migration, two-instance bursts, store unavailable, key backstop (T-04) | Uses the Compose `testdb`, or Testcontainers when `TEST_DATABASE_URL` is unset (H2-06) |
 | HTTP integration | `WaitlistHttpApiTest` (36), real in-process server with real signed tokens, every exchange validated against `openapi.yaml` | End-to-end against the built image is T-07 |
 | Contract | `ContractCoverageTest` (8): spec validity, examples, negative self-test, every documented (method, path, status) produced by a scenario (T-05) | None known |
-| Architecture | `ArchitectureTest` (11 ArchUnit rules, T-06) | None known |
+| Architecture | `ArchitectureTest` (14 tests: the eleven T-06 rules, plus the `logging` and `observability` rules added by H2-05 and H2-03) | None known |
 | End-to-end | Manual `curl` smoke in `verify`; CI smoke on the built image | T-07: no automated black-box suite of two API instances |
 | Quality measures | JaCoCo report (line 90.8%, branch 92.2%); no gate | T-08: gates and PIT mutation |
 
