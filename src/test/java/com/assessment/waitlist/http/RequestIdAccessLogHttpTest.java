@@ -110,6 +110,9 @@ class RequestIdAccessLogHttpTest {
         if (token != null) {
             b.header("Authorization", "Bearer " + token);
         }
+        if ((headers.length & 1) != 0) {
+            throw new IllegalArgumentException("headers must be provided as key/value pairs");
+        }
         for (int i = 0; i < headers.length; i += 2) {
             b.header(headers[i], headers[i + 1]);
         }
