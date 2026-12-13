@@ -3,7 +3,7 @@
 Companion to [architecture.md](architecture.md), which describes what is built and verified today. This document maps the production-grade backend checklist onto the waitlist service: the target design, the current state per item, the gap, and the migration path. Nothing here changes the code; status is stated as of the current repository.
 
 ## 1. How to read this document
-- **Current** = verified in the repository (464 tests passing in Docker, from a real run on 2026-12-13; breakdown in architecture.md section 12).
+- **Current** = verified in the repository (623 tests passing in Docker, from a real run on 2026-12-13; breakdown in architecture.md section 12).
 - **Target** = what the checklist asks for, applied to this domain.
 - **Gap** = what stands between them. "None" means already satisfied.
 - The domain rules (eligibility, FIFO, skip-and-retain, atomic drop+promote) are fixed and carry over unchanged. Only the technology around them changes.
