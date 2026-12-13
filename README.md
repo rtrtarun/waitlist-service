@@ -150,7 +150,7 @@ No Spring, no ORM and no UI, by design. Owner action O3 records the option of a 
 │   ├── openapi/openapi.yaml   The HTTP contract
 │   └── db/schema.sql          The PostgreSQL schema
 ├── src/test/java/...          Shared behavioural suite, both store tests, HTTP and contract tests, security tests
-├── docs/                      Problem, design, architecture, security, tests, submission, AI use log
+├── docs/                      Problem, design, architecture, security, tests, submission, AI use log, archive/ (superseded planning docs)
 ├── .claude/                   The AI workflow used to build this (skills and agents)
 ├── .github/                   CI, release and CodeQL workflows; Dependabot
 ├── Dockerfile
@@ -384,7 +384,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 
 | I want to… | Read |
 |---|---|
-| Know the original problem | [Problem statement](docs/01-problem-statement.md), [Understanding guide](docs/02-understanding-guide.md) |
+| Know the original problem | [Problem statement](docs/01-problem-statement.md), [Understanding guide (archived)](docs/archive/02-understanding-guide.md) |
 | Understand the domain rules and why | [Design spec](docs/design-spec.md) |
 | See how the system is built | [Architecture](docs/architecture.md) |
 | See the authentication and authorization design | [Security design](docs/security-design.md) |

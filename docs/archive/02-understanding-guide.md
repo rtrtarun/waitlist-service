@@ -1,3 +1,5 @@
+> **Archived 2026-12-13.** Early interpretation of the assignment, written before the design. Superseded by [design-spec.md](../design-spec.md) (policy and invariants) and [submission.md](../submission.md) (compliance). Kept as a record of the starting point; do not follow it where it differs.
+
 # Understanding the Assignment
 
 ## In one sentence

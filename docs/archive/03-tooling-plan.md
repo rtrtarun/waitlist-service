@@ -1,3 +1,5 @@
+> **Archived 2026-12-13.** Early tooling plan, replaced by the project's own skills and agents (see [.claude/skills/README.md](../../.claude/skills/README.md)). Kept as a record only.
+
 # Tooling Plan: Skills and Plugins
 
 Findings from searching the local plugin directory cache and the available skill list.

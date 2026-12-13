@@ -1,6 +1,6 @@
 # Architecture Contract (fixed)
 
-Domain contract. Java 21, Maven, JUnit 5. Package `com.assessment.waitlist`: `api` (LearnerDirectory, LearnerRegistry, CourseOfferingService), `model` (EnrollStatus, DropStatus, Learner, OfferingConfig, EnrollResult, DropResult, OfferingSnapshot), `service` (in-memory implementations), `persistence` (PostgreSQL implementations), `http` (adapter), `cli` (demo only). The adapters and security layers (architecture.md, security-design.md) wrap this contract and must not change it.
+Domain contract. Java 21, Maven, JUnit 5. Package `com.assessment.waitlist`: `api` (LearnerDirectory, LearnerRegistry, CourseOfferingService, StoreReadiness), `model` (EnrollStatus, DropStatus, Learner, OfferingConfig, EnrollResult, DropResult, OfferingSnapshot), `service` (in-memory implementations), `persistence` (PostgreSQL implementations), `http` (adapter), `security` (authentication and authorization), `cli` (demo only). The adapters and security layers (architecture.md, security-design.md) wrap this contract and must not change it.
 
 ## Invariants
 1. enrolled.size() <= capacity. 2. enrolled and waitlist disjoint, no duplicates. 3. Strict FIFO; skipped learners keep position. 4. Drop + promotion atomic under one ReentrantLock. 5. Failed requests change nothing.
