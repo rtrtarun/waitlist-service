@@ -1,0 +1,32 @@
+# Local verification collector (H2-03, Compose profile "observability"). Receives OTLP from the api service and
+# prints everything it gets to its own log (docker compose logs otel-collector). No ports are published to the host,
+# no credentials are needed, nothing is stored or forwarded.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch: {}
+
+exporters:
+  debug:
+    verbosity: detailed
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug]
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug]

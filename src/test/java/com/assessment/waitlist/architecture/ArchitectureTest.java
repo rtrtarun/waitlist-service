@@ -154,4 +154,22 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule rule11_no_package_cycles =
             slices().matching(BASE + ".(*)..").should().beFreeOfCycles();
+
+    // H2-03: telemetry stays at the edges. Separate rules, so rules 1 to 4 keep the wording of test-strategy 6.6.
+    private static final String OBSERVABILITY_PACKAGE = BASE + ".observability..";
+    private static final String LOGGING_PACKAGE = BASE + ".logging..";
+
+    // 12. model, api, service and persistence do not depend on observability (counted at the HTTP and secured
+    //     service boundary, from the result records).
+    @ArchTest
+    static final ArchRule rule12_domain_and_persistence_do_not_depend_on_observability =
+            noClasses().that().resideInAnyPackage(MODEL, API, SERVICE, PERSISTENCE)
+                    .should().dependOnClassesThat().resideInAPackage(OBSERVABILITY_PACKAGE);
+
+    // 13. observability depends on no project package except model.
+    @ArchTest
+    static final ArchRule rule13_observability_depends_only_on_model =
+            noClasses().that().resideInAPackage(OBSERVABILITY_PACKAGE)
+                    .should().dependOnClassesThat().resideInAnyPackage(
+                            API, SERVICE, PERSISTENCE, SECURITY, HTTP, CLI, LOGGING_PACKAGE);
 }
