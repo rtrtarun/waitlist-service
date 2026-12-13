@@ -12,9 +12,9 @@
 
 > **A seat is either taken, waiting, or free, never two of those at once.** This service runs enrollment for one course offering: it enforces capacity and prerequisites, keeps a fair first-come waitlist, and promotes the earliest eligible learner the moment a seat opens, safely under concurrent requests.
 
-Status (2026-12-12): the **domain core, HTTP API, PostgreSQL store and Docker packaging are complete and verified** (55 tests, 0 failures, 0 skipped, in Docker). **Authentication and role-based authorization** are designed in full ([security design](docs/security-design.md)) and being built task by task (milestone S1: S1-01 done). A **layered test suite** is designed in [test-strategy.md](docs/test-strategy.md) and being built (milestone T: T-01 done). [What is done and what is next](docs/implementation/README.md#7-progress) is written down, not hidden.
+Status (2026-12-13): the **domain core, HTTP API, PostgreSQL store, Docker packaging, bearer-token authentication and role-based authorization are complete and verified**: 464 tests, 0 failures, 0 skipped, in Docker (line coverage 90.8%, branch 92.2%). Not in this submission, and listed under [Roadmap and known issues](#roadmap-and-known-issues): paginated waitlist (H2-01), end-to-end suite against the built image (T-07), coverage and mutation gates (T-08), performance figures (T-09). [What is done and what is next](docs/implementation/README.md#7-progress) is written down, not hidden.
 
-> **For assessors.** This repository answers the Course Waitlist assessment (brief in [docs/01-problem-statement.md](docs/01-problem-statement.md)). The scoped feature, the in-memory core and its tests meet every acceptance criterion on their own. PostgreSQL, Docker and the planned identity layer go beyond the brief's boundaries. They are declared, with reasons, in [submission.md section 4](docs/submission.md#4-scope-boundaries-where-this-build-goes-beyond-the-brief). Suggested reading order:
+> **For assessors.** This repository answers the Course Waitlist assessment (brief in [docs/01-problem-statement.md](docs/01-problem-statement.md)). The scoped feature, the in-memory core and its tests meet every acceptance criterion on their own. PostgreSQL, Docker and the bearer-token identity layer go beyond the brief's boundaries. They are declared, with reasons, in [submission.md section 4](docs/submission.md#4-scope-boundaries-where-this-build-goes-beyond-the-brief). Suggested reading order:
 > 1. [design-spec.md](docs/design-spec.md)
 > 2. [CourseOfferingServiceTest](src/test/java/com/assessment/waitlist/service/CourseOfferingServiceTest.java)
 > 3. [InMemoryCourseOfferingService](src/main/java/com/assessment/waitlist/service/InMemoryCourseOfferingService.java)
@@ -124,7 +124,7 @@ Reasons and alternatives are in [design-spec.md](docs/design-spec.md).
 | Security (in progress) | `nimbus-jose-jwt` 9.40 |
 | Contract | OpenAPI 3.0.3, hand-written and contract-tested |
 | Build | Maven 3.9, shaded runnable jar |
-| Tests | JUnit 5, JaCoCo coverage; jqwik, ArchUnit, a request validator and PIT are planned ([test strategy](docs/test-strategy.md)) |
+| Tests | JUnit 5, jqwik properties, ArchUnit rules, an OpenAPI request validator, Testcontainers, JaCoCo report; PIT and coverage gates are planned ([test strategy](docs/test-strategy.md)) |
 | Ops | Docker, Docker Compose |
 
 No Spring, no ORM and no UI, by design. Owner action O3 records the option of a later Spring Boot conversion ([production architecture](docs/production-architecture.md)).
@@ -330,25 +330,29 @@ docker compose --profile test stop testdb
 mvn verify
 ```
 
-What to expect, from the last run on 2026-12-12:
+What to expect, from the last run on 2026-12-13 (464 tests):
 
 | Suite | Tests |
 |---|---|
-| `InMemoryCourseOfferingServiceTest` (shared suite + directory-failure case) | 21 |
+| `InMemoryCourseOfferingServiceTest` (shared suite of 20 + 2 in-memory-specific) | 22 |
 | `PostgresCourseOfferingServiceTest` (same shared suite on PostgreSQL) | 20 |
-| `WaitlistHttpApiTest` (HTTP, including the OpenAPI contract test) | 5 |
-| `AccessPolicyTest` (RBAC and ownership) | 9 |
-| **Total** | **55, 0 failures, 0 skipped** |
+| Model-based properties (`*CourseOfferingServiceProperties`, 5 per store) | 10 |
+| `PostgresPersistenceTest` (restart, drift, migration, two-instance bursts, outage, key backstop) | 10 |
+| `PostgresReadinessTest`, `ReadinessHttpTest`, `ReadinessPostgresHttpTest` | 15 |
+| `WaitlistHttpApiTest` (HTTP with real signed tokens, every exchange validated against the OpenAPI contract) | 36 |
+| `ContractCoverageTest` (every documented method, path and status is produced by a scenario) | 8 |
+| `ArchitectureTest` (eleven ArchUnit layering and hygiene rules) | 11 |
+| HTTP unit (`HttpStatusMapperTest` 12, `JsonTest` 18, `PathDecodeTest` 7, `AppConfigTest` 16) | 53 |
+| `ModelRecordsTest` 22, `WaitlistDemoCliTest` 1 | 23 |
+| Security (`JwtTokenVerifierTest` 150, `DevTokenCliTest` 45, `SecuredWaitlistServiceTest` 27, `LogSanitizerTest` 13, `RoleTest` 11, `AccessPolicyTest` 10) | 256 |
+| **Total** | **464, 0 failures, 0 skipped** |
 
-The coverage report is at `target/site/jacoco/index.html`: 84.0% of lines and 78.2% of branches. The gate at 85% and 75% arrives with T-08.
+The coverage report is at `target/site/jacoco/index.html`: 90.8% of lines (976 of 1,075) and 92.2% of branches (495 of 537). It is a report only; the gate at 85% and 75% is T-08.
 
-**Planned in [test-strategy.md](docs/test-strategy.md)** (milestone T):
-- property-based tests against a reference model;
-- PostgreSQL restart, drift, migration and two-instance race tests;
-- validation of every response against the OpenAPI schema;
-- ArchUnit layering rules;
-- an end-to-end suite against the built image, with two API containers and a restart in the middle;
-- coverage and mutation gates.
+**Not built yet** (milestone T, after this submission; see [test-strategy.md](docs/test-strategy.md)):
+- an end-to-end suite against the built image, with two API containers and a restart in the middle (T-07);
+- coverage and mutation gates (T-08);
+- performance figures (T-09).
 
 Every PDF acceptance criterion is traced to its tests in [submission.md](docs/submission.md#1-acceptance-criteria) and [test-strategy.md section 7](docs/test-strategy.md#7-traceability-pdf-acceptance-criteria-to-test-levels).
 
@@ -393,18 +397,17 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 
 ## Roadmap and known issues
 
-**Next** (details in the [implementation handbook](docs/implementation/README.md#4-task-backlog)):
+**Not in this submission** (details in the [implementation handbook](docs/implementation/README.md#4-task-backlog)):
 
-1. **Test foundations**: unit gaps (T-02) and OpenAPI response validation (T-05), so the contract check guards the security work.
-2. **Authentication and authorization** (S1-02 to S1-09): JWT verification, problem+json errors, secured service, contract, HTTP tests, security review.
-3. **The rest of the test suite** (T-03, T-04, T-06, T-07, T-08, T-10): property, PostgreSQL integration, architecture, end-to-end, gates.
-4. **Hardening for submission**: paginated waitlist (H2-01), readiness probe (H2-02), Testcontainers (H2-06).
-5. **After submission**: metrics, JSON logs with request ids, Flyway, idempotency keys, database least privilege, performance figures.
+1. **Paginated waitlist** (H2-01): `GET /v1/offering` still returns full lists.
+2. **End-to-end suite** (T-07), **coverage and mutation gates** (T-08), test documentation sync (T-10), **performance figures** (T-09).
+3. **Learner self-status** (S1-10, waits for owner decision O2).
+4. **After submission**: metrics, JSON logs with request ids, Flyway, idempotency keys, database least privilege.
 
 **Known issues**
 
 - **Development tokens only.** The Compose stack uses a shared HS256 secret from `.env` and `DevTokenCli` mints tokens from it. Production must use `AUTH_JWKS_URL` with a real identity provider (owner action O1) and never set `AUTH_HMAC_SECRET`.
-- `GET /v1/offering` returns the full lists, unbounded, until H2-01.
+- `GET /v1/offering` returns the full lists, unbounded, until H2-01 (not in this submission). It is staff-only.
 - A learner who becomes eligible while waitlisted is only reconsidered at the next drop (there is no eligibility-change event).
 - Promotion scans the waitlist linearly. One lock or row lock per offering serializes its operations: correct, but a hot offering is a single queue.
 - Learner ids may contain inner control characters (for example a newline). Logs will be sanitized (S1); whether ids should reject them is owner decision O6.

@@ -8,18 +8,18 @@ Status: **In progress.** Designed here and built by milestone T in `docs/impleme
 - Make the suite trustworthy: no sleeps, no shared state between tests, no skipped PostgreSQL tests, and measured coverage and mutation scores.
 - Tests are an assessment deliverable ("focused automated tests"), so this milestone carries none of the scope risk of the extra layers (submission.md section 4).
 
-## 2. Current state (411 tests, `Failures: 0, Errors: 0, Skipped: 0`; real run on master at the S1-09 docs sync)
+## 2. Current state (464 tests, `Failures: 0, Errors: 0, Skipped: 0`; real run on 2026-12-13, T-06 branch on master 6fc4f20)
 | Level | What exists | Gap |
 |---|---|---|
-| Unit | `model` records (22), `HttpStatusMapper` (12), `Json` (18), path decoding (5), `AppConfig` (16), demo CLI (1); security: `AccessPolicyTest` (10), `RoleTest` (11), `LogSanitizerTest` (13), `JwtTokenVerifierTest` (133), `DevTokenCliTest` (39), `SecuredWaitlistServiceTest` (27) | None known against 6.1 |
-| Domain behaviour | Abstract `CourseOfferingServiceTest`, 20 tests, run on both stores; +1 in-memory directory-failure test (21 + 20) | Example-based; the property level below adds generated sequences |
+| Unit | `model` records (22), `HttpStatusMapper` (12), `Json` (18), path decoding (7), `AppConfig` (16), demo CLI (1); security: `AccessPolicyTest` (10), `RoleTest` (11), `LogSanitizerTest` (13), `JwtTokenVerifierTest` (150), `DevTokenCliTest` (45), `SecuredWaitlistServiceTest` (27) | None known against 6.1 |
+| Domain behaviour | Abstract `CourseOfferingServiceTest`, 20 tests, run on both stores; +2 in-memory-specific tests (22 + 20) | Example-based; the property level below adds generated sequences |
 | Property | 5 jqwik properties on each store (in-memory 1,000 tries, PostgreSQL 100) against `ReferenceOffering` (T-03) | Sequential only; concurrency is covered by the shared suite, T-04 and (later) T-07 |
-| PostgreSQL integration | `PostgresPersistenceTest` (10): restart, definition drift, migration, two-instance bursts, store unavailable, key backstop (T-04) | Uses the Compose `testdb`; Testcontainers is H2-06 |
-| HTTP integration | `WaitlistHttpApiTest` (35), real in-process server with real signed tokens, every exchange validated against `openapi.yaml` | End-to-end against the built image is T-07 |
+| PostgreSQL integration | `PostgresPersistenceTest` (10): restart, definition drift, migration, two-instance bursts, store unavailable, key backstop (T-04) | Uses the Compose `testdb`, or Testcontainers when `TEST_DATABASE_URL` is unset (H2-06) |
+| HTTP integration | `WaitlistHttpApiTest` (36), real in-process server with real signed tokens, every exchange validated against `openapi.yaml` | End-to-end against the built image is T-07 |
 | Contract | `ContractCoverageTest` (8): spec validity, examples, negative self-test, every documented (method, path, status) produced by a scenario (T-05) | None known |
-| Architecture | None | T-06: layering and rule 2 are enforced by review only |
+| Architecture | `ArchitectureTest` (11 ArchUnit rules, T-06) | None known |
 | End-to-end | Manual `curl` smoke in `verify`; CI smoke on the built image | T-07: no automated black-box suite of two API instances |
-| Quality measures | JaCoCo report (line 91.6%, branch 91.5%); no gate | T-08: gates and PIT mutation |
+| Quality measures | JaCoCo report (line 90.8%, branch 92.2%); no gate | T-08: gates and PIT mutation |
 
 ## 3. Test levels
 | Level | Proves | Runs against | Naming and place | Runner | Task |

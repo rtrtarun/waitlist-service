@@ -12,8 +12,8 @@ Status key: **Done** (verified), **Planned** (designed, task ID given), **Gap** 
 | 3 | Drop opens a seat and promotes the earliest eligible learner | Done | `dropPromotesEarliestWaitlistedLearner`, `dropWithEmptyWaitlistOpensSeat` |
 | 4 | Ineligible learner not enrolled or promoted; skip/retain policy consistent | Done | Policy stated in design-spec section 2 (reject on enroll; skip-and-retain at promotion); `ineligibleLearnerAtFrontIsSkippedButRetainedThenPromotedLater`, `whenEveryWaitlistedLearnerIsIneligibleNobodyIsPromoted`, `removedLearnerOnWaitlistIsSkipped` |
 | 5 | Invalid requests and duplicate drops: clear results, no corruption | Done | `invalidIdsReturnInvalidRequestAndLeaveStateUnchanged`, `unknownAndRepeatedDropsReturnNotEnrolled`; snapshot equality before/after |
-| 6 | Tests for capacity, full, duplicates, FIFO, prerequisite failure, invalid/repeated drops; concurrency test | Done | Shared suite of 20 tests run against both stores, plus start-latch concurrency tests (20 threads for 5 seats; mixed enroll/drop); 46 tests green in Docker |
-| 7 | AI used; prompts, responses, accept/edit/reject, verification recorded | Done, with a gap | `docs/ai-use-log.md` Entries 1 to 5. **Gap SUB-02:** prompts are recorded as summaries; the PDF asks for "the prompts used" |
+| 6 | Tests for capacity, full, duplicates, FIFO, prerequisite failure, invalid/repeated drops; concurrency test | Done | Shared suite of 20 tests run against both stores, plus start-latch concurrency tests (20 threads for 5 seats; mixed enroll/drop), five jqwik properties per store, a PostgreSQL integration suite and 11 ArchUnit rules; 464 tests green in Docker, 0 failures, 0 skipped (2026-12-13) |
+| 7 | AI used; prompts, responses, accept/edit/reject, verification recorded | Done, with a gap | `docs/ai-use-log.md` (Entries 1 to 24). **Gap SUB-02:** prompts are recorded as summaries; the PDF asks for "the prompts used" |
 
 ## 2. Deliverables
 | Deliverable (PDF) | Status | Where |
@@ -21,7 +21,7 @@ Status key: **Done** (verified), **Planned** (designed, task ID given), **Gap** 
 | Runnable code and focused automated tests | Done | `src/`, `docker compose --profile test run --rm tests` |
 | Design specification (boundary, data/API, invariants, promotion rule, concurrency/persistence, assumptions/trade-offs), proportionate | Done | `docs/design-spec.md` (core, proportionate). Wider layers: `docs/architecture.md`, `docs/security-design.md` |
 | AI prompt and use record with verification evidence | Done, gap SUB-02 | `docs/ai-use-log.md` |
-| Setup and run instructions with test commands | Done; update after S1 | `README.md` (S1-07 adds the token steps) |
+| Setup and run instructions with test commands | Done | `README.md` (quick start with token steps, testing section with the 2026-12-13 run) |
 | Limitations and follow-up risks | Done | `README.md` and design-spec section 8; refreshed in SUB-01 |
 
 ## 3. Candidate expectations
@@ -30,9 +30,9 @@ Status key: **Done** (verified), **Planned** (designed, task ID given), **Gap** 
 | Understand the starter first; fallback if none | Done | No starter was supplied; recorded in `docs/02-understanding-guide.md` |
 | State prerequisite and waitlist assumptions, including ineligible learner at the front | Done | design-spec section 2, items 1 to 6 |
 | Use AI, review and verify independently; be candid | Done | AI log records rejected suggestions, self-corrections (for example the test database that polluted the app database) and the TDD red step that was never shown |
-| No credentials, secrets or unnecessary sensitive data in prompts or records | Gap SUB-03 | Check the final tree and AI log for personal names, local paths and secrets before packaging |
+| No credentials, secrets or unnecessary sensitive data in prompts or records | Done (SUB-03 sweep, AI log Entry 24) | Tracked tree and git history contain no secrets, tokens, local paths or email addresses; `.env` is untracked. Residual item for the owner: commit author metadata (name and a personal email) in history; the submission zip is made with `git archive`, so it carries no history |
 | Prioritise correct capacity and queue behaviour, focused tests, evidence of review | Done | Domain core and its shared suite are frozen; every later layer wraps it (implementation rule 1) |
-| Submit implementation and all deliverables together | Planned | SUB-04 |
+| Submit implementation and all deliverables together | Planned | SUB-04 (tag and zip) |
 | AI-Assisted scorecard `Course-Registration-Rubric-Score.md` | Gap (external) | Referenced by the PDF but never supplied. Ask the assessor for it; self-score against it if received |
 
 ## 4. Scope boundaries: where this build goes beyond the brief
@@ -77,3 +77,19 @@ Defined in `docs/implementation/README.md` section 4, milestone SUB:
 - **SUB-02** AI log: add the verbatim (sanitized) prompts.
 - **SUB-03** Sensitive-data sweep.
 - **SUB-04** Tag and package.
+
+## 7. What the submission includes against the cut line (2026-12-13)
+The owner chose to submit before the whole cut line in section 5 was built. Stated plainly:
+
+| Cut-line item | Status in the submission |
+|---|---|
+| S1-01 to S1-09 authentication and authorization | Included |
+| T-01 to T-05 (foundations, unit gaps, property, PostgreSQL integration, contract validation) | Included |
+| T-06 ArchUnit rules | Included (11 rules) |
+| H2-02 readiness probe, H2-06 Testcontainers | Included |
+| **T-07 end-to-end suite** | **Not built.** Covered meanwhile by in-process HTTP tests with real tokens and by the CI smoke call on the built image |
+| **T-08 coverage and mutation gates** | **Not built.** JaCoCo reports 90.8% line and 92.2% branch, but no gate enforces it and PIT was not run |
+| **H2-01 paginated waitlist** | **Not built.** `GET /v1/offering` returns unbounded lists (staff-only) |
+| T-10 test documentation sync | Done as part of SUB-01 for the figures that changed |
+
+None of the missing items is an assessment acceptance criterion; all are production-hardening extras the owner had added beyond the brief.

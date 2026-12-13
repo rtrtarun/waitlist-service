@@ -1,6 +1,6 @@
 # Architecture Document: Course Offering Waitlist Service
 
-Status: implemented and verified. Core, HTTP, PostgreSQL, Docker and the authentication and authorization layer (S1-01 to S1-07) are built; 411 automated tests pass in Docker (`Failures: 0, Errors: 0, Skipped: 0`, including the PostgreSQL suites), measured on master at the S1-09 docs sync. Not built yet: S1-10 self-status (owner action O2), ArchUnit rules (T-06), end-to-end suite (T-07), coverage and mutation gates (T-08), and the H2 hardening tasks.
+Status: implemented and verified. Core, HTTP, PostgreSQL, Docker and the authentication and authorization layer (S1-01 to S1-09) are built, with the readiness probe (H2-02) and test layers T-01 to T-06; 464 automated tests pass in Docker (`Failures: 0, Errors: 0, Skipped: 0`, including the PostgreSQL suites), measured on 2026-12-13. Not built: S1-10 self-status (owner action O2), paginated waitlist (H2-01), end-to-end suite (T-07), coverage and mutation gates (T-08), and the remaining H2 hardening tasks.
 
 ## Table of Contents
 1. [Purpose and Scope](#1-purpose-and-scope)
@@ -264,24 +264,25 @@ Ordering columns: `queue_seq` (assigned on join, never changes: waitlist order) 
 ## 12. What Has Been Delivered
 - Domain model, two service implementations, HTTP adapter, PostgreSQL layer, migration, Docker image and Compose stack.
 - Authentication and authorization (S1-01 to S1-07): bearer JWT verification, RBAC + ownership through `AccessPolicy` and `SecuredWaitlistService`, RFC 9457 error bodies, bearer security and roles in `openapi.yaml`, `DevTokenCli`, `AUTH_*` configuration in Compose. The S1-08 review findings are tracked in [implementation/README.md](implementation/README.md) section 3.
-- Test layers T-01 to T-05 (JaCoCo report, unit gaps, contract validation of every HTTP exchange, jqwik property tests on both stores, PostgreSQL integration suite) and the CI, release, CodeQL and Dependabot workflows ([cicd.md](cicd.md)).
-- **411 automated tests** (`docker compose --profile test run --rm tests`, which runs `mvn -B verify`; `Tests run: 411, Failures: 0, Errors: 0, Skipped: 0`, `BUILD SUCCESS`):
+- Test layers T-01 to T-06 (JaCoCo report, unit gaps, contract validation of every HTTP exchange, jqwik property tests on both stores, PostgreSQL integration suite run through Testcontainers when no database URL is given, eleven ArchUnit rules), and the readiness probe `GET /v1/health/ready` (H2-02, public) and the CI, release, CodeQL and Dependabot workflows ([cicd.md](cicd.md)).
+- **464 automated tests** (`docker compose --profile test run --rm tests`, which runs `mvn -B verify`; `Tests run: 464, Failures: 0, Errors: 0, Skipped: 0`, `BUILD SUCCESS`, 2026-12-13):
 
 | Group | Tests |
 |---|---|
-| Shared domain suite (20 tests) on the in-memory store, plus 1 in-memory-specific test | 21 |
+| Shared domain suite (20 tests) on the in-memory store, plus 2 in-memory-specific tests | 22 |
 | Shared domain suite on PostgreSQL | 20 |
 | Model-based properties (5 properties on each store: in-memory 1,000 tries, PostgreSQL 100) | 10 |
-| PostgreSQL integration (`PostgresPersistenceTest`: restart, drift, migration, two-instance bursts, outage, key backstop) | 10 |
-| HTTP integration with real tokens (`WaitlistHttpApiTest`, every exchange contract-validated) | 35 |
-| Contract (`ContractCoverageTest`: spec validity, examples, negative self-test, every documented method, path and status) | 8 |
-| HTTP unit (`HttpStatusMapperTest` 12, `JsonTest` 18, `PathDecodeTest` 5, `AppConfigTest` 16) | 51 |
+| PostgreSQL integration (`PostgresPersistenceTest` 10) and readiness (`PostgresReadinessTest` 6, `ReadinessHttpTest` 7, `ReadinessPostgresHttpTest` 2) | 25 |
+| HTTP integration with real tokens (`WaitlistHttpApiTest`, every exchange contract-validated) | 36 |
+| Contract (`ContractCoverageTest`) | 8 |
+| Architecture (`ArchitectureTest`, 11 ArchUnit rules) | 11 |
+| HTTP unit (`HttpStatusMapperTest` 12, `JsonTest` 18, `PathDecodeTest` 7, `AppConfigTest` 16) | 53 |
 | Model records and demo CLI | 23 |
-| Security (`JwtTokenVerifierTest` 133, `DevTokenCliTest` 39, `SecuredWaitlistServiceTest` 27, `LogSanitizerTest` 13, `RoleTest` 11, `AccessPolicyTest` 10) | 233 |
+| Security (`JwtTokenVerifierTest` 150, `DevTokenCliTest` 45, `SecuredWaitlistServiceTest` 27, `LogSanitizerTest` 13, `RoleTest` 11, `AccessPolicyTest` 10) | 256 |
 
-- JaCoCo report only, no gate until T-08: line 91.6% (926 of 1,011), branch 91.5% (462 of 505) in the same run.
+- JaCoCo report only, no gate until T-08: line 90.8% (976 of 1,075), branch 92.2% (495 of 537) in the same run.
 - The earlier figure of 46 tests was the domain, HTTP and PostgreSQL core; the shared domain suite is unchanged and still passes on both stores. The core was also smoke-tested by hand (including state surviving an API container restart); the authenticated smoke sequence is in the root README.
-- Not yet done: `/code-review` and `/simplify` passes beyond the S1-08 security review, architecture rules (T-06), end-to-end suite (T-07), coverage and mutation gates (T-08).
+- Not yet done: `/code-review` and `/simplify` passes beyond the S1-08 security review, end-to-end suite (T-07), coverage and mutation gates (T-08), paginated waitlist (H2-01).
 
 ## 13. Forward Roadmap
 | Priority | Item | Why |
@@ -486,6 +487,7 @@ curl localhost:8080/v1/offering                                 -H "Authorizatio
 ## 23. Change Record
 | Date | Change |
 |---|---|
+| 2026-12-13 | Submission refresh (SUB-01): test figures from a real run (464 tests, line 90.8%, branch 92.2%), T-06 ArchUnit rules and H2-02 readiness recorded, unbuilt items (T-07, T-08, H2-01) listed as not done. | Docs only |
 | 2026-12-12 | Synced with the implemented authentication and authorization layer (S1-01 to S1-07) and test layers T-01 to T-05: scope, components, flows, contracts, endpoints with roles, cross-cutting concerns, status and test counts (411 tests, from a real run) |
 | 2026-12-12 | Added security design (RBAC + ownership) and the implementation handbook; docs only |
 | 2026-12-12 | Linked the production-grade target architecture (docs only; no code change) |
