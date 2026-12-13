@@ -3,6 +3,8 @@ package com.assessment.waitlist.api;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.EnrollResult;
 import com.assessment.waitlist.model.OfferingSnapshot;
+import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.WaitlistPage;
 
 /**
  * Enrollment, drop and FIFO waitlist promotion for a single course offering.
@@ -29,4 +31,18 @@ public interface CourseOfferingService {
 
     /** Returns an immutable point-in-time view of the offering. */
     OfferingSnapshot getSnapshot();
+
+    /**
+     * Returns one page of the waitlist in FIFO order (H2-01): at most {@code limit} learner ids whose queue key is
+     * greater than {@code after} (0 starts at the head), plus the cursor for the next page (see {@link WaitlistPage}).
+     * Read-only, under the same lock (in-memory) or offering row lock (PostgreSQL) as {@link #getSnapshot()}.
+     * Skipped-but-retained learners are listed in their place.
+     *
+     * @return status {@code OK}, or {@code INVALID_REQUEST} (no ids, nothing read) when {@code after < 0} or
+     *         {@code limit} is outside 1 to {@link WaitlistPage#MAX_LIMIT}; checked before any lock or query
+     */
+    WaitlistPage getWaitlistPage(long after, int limit);
+
+    /** Returns the counts of the offering, without any learner id (H2-01). Read-only, under the same lock as the snapshot. */
+    OfferingSummary getSummary();
 }

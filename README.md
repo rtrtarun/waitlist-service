@@ -12,7 +12,7 @@
 
 > **A seat is either taken, waiting, or free, never two of those at once.** This service runs enrollment for one course offering: it enforces capacity and prerequisites, keeps a fair first-come waitlist, and promotes the earliest eligible learner the moment a seat opens, safely under concurrent requests.
 
-Status (2026-12-13): the **domain core, HTTP API, PostgreSQL store, Docker packaging, bearer-token authentication and role-based authorization are complete and verified**: 464 tests, 0 failures, 0 skipped, in Docker (line coverage 90.8%, branch 92.2%). Not in this submission, and listed under [Roadmap and known issues](#roadmap-and-known-issues): paginated waitlist (H2-01), end-to-end suite against the built image (T-07), coverage and mutation gates (T-08), performance figures (T-09). [What is done and what is next](docs/implementation/README.md#7-progress) is written down, not hidden.
+Status (2026-12-13): the **domain core, HTTP API, PostgreSQL store, Docker packaging, bearer-token authentication and role-based authorization are complete and verified**: 464 tests, 0 failures, 0 skipped, in Docker (line coverage 90.8%, branch 92.2%). Not in this submission, and listed under [Roadmap and known issues](#roadmap-and-known-issues): end-to-end suite against the built image (T-07), coverage and mutation gates (T-08), performance figures (T-09). [What is done and what is next](docs/implementation/README.md#7-progress) is written down, not hidden.
 
 > **For assessors.** This repository answers the Course Waitlist assessment (brief in [docs/01-problem-statement.md](docs/01-problem-statement.md)). The scoped feature, the in-memory core and its tests meet every acceptance criterion on their own. PostgreSQL, Docker and the bearer-token identity layer go beyond the brief's boundaries. They are declared, with reasons, in [submission.md section 4](docs/submission.md#4-scope-boundaries-where-this-build-goes-beyond-the-brief). Suggested reading order:
 > 1. [design-spec.md](docs/design-spec.md)
@@ -402,7 +402,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 
 **Not in this submission** (details in the [implementation handbook](docs/implementation/README.md#4-task-backlog)):
 
-1. **Paginated waitlist** (H2-01): `GET /v1/offering` still returns full lists.
+1. **Deprecated lists**: `GET /v1/offering` still returns both lists (deprecated); the waitlist is paged at `GET /v1/offering/waitlist` and counted at `GET /v1/offering/summary`. Removing the lists is an owner decision.
 2. **End-to-end suite** (T-07), **coverage and mutation gates** (T-08), test documentation sync (T-10), **performance figures** (T-09).
 3. **Learner self-status** (S1-10, waits for owner decision O2).
 4. **After submission**: metrics, JSON logs with request ids, Flyway, idempotency keys, database least privilege.
@@ -410,7 +410,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 **Known issues**
 
 - **Development tokens only.** The Compose stack uses a shared HS256 secret from `.env` and `DevTokenCli` mints tokens from it. Production must use `AUTH_JWKS_URL` with a real identity provider (owner action O1) and never set `AUTH_HMAC_SECRET`.
-- `GET /v1/offering` returns the full lists, unbounded, until H2-01 (not in this submission). It is staff-only.
+- `GET /v1/offering` still returns the full lists (deprecated, staff-only). Use `GET /v1/offering/waitlist?after=&limit=` (1 to 100, default 50) and `GET /v1/offering/summary`.
 - A learner who becomes eligible while waitlisted is only reconsidered at the next drop (there is no eligibility-change event).
 - Promotion scans the waitlist linearly. One lock or row lock per offering serializes its operations: correct, but a hot offering is a single queue.
 - Learner ids may contain inner control characters (for example a newline). Logs are sanitized (control characters and quotes escaped); whether ids should reject them is owner decision O6.

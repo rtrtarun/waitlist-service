@@ -4,6 +4,8 @@ import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.EnrollResult;
 import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingSnapshot;
+import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.WaitlistPage;
 import java.util.Collection;
 import java.util.TreeSet;
 
@@ -33,6 +35,20 @@ final class Json {
                 + ",\"availableSeats\":" + s.availableSeats()
                 + ",\"enrolledIds\":" + array(s.enrolledIds())
                 + ",\"waitlistIds\":" + array(s.waitlistIds()) + "}";
+    }
+
+    static String waitlistPage(WaitlistPage p) {
+        return "{\"learnerIds\":" + array(p.learnerIds())
+                + ",\"nextAfter\":" + (p.nextAfter().isPresent() ? String.valueOf(p.nextAfter().getAsLong()) : "null")
+                + "}";
+    }
+
+    static String summary(OfferingSummary s) {
+        return "{\"offeringId\":" + quote(s.offeringId())
+                + ",\"capacity\":" + s.capacity()
+                + ",\"enrolledCount\":" + s.enrolledCount()
+                + ",\"waitlistedCount\":" + s.waitlistedCount()
+                + ",\"availableSeats\":" + s.availableSeats() + "}";
     }
 
     static String learner(Learner l) {

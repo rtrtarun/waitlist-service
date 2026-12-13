@@ -8,8 +8,11 @@ import com.assessment.waitlist.model.EnrollResult;
 import com.assessment.waitlist.model.EnrollStatus;
 import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingSnapshot;
+import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.WaitlistPage;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -94,5 +97,19 @@ class JsonTest {
         assertEquals("{\"offeringId\":\"CS201\",\"capacity\":2,\"availableSeats\":1,"
                         + "\"enrolledIds\":[\"a\"],\"waitlistIds\":[\"b\",\"c\"]}",
                 Json.snapshot(new OfferingSnapshot("CS201", 2, List.of("a"), List.of("b", "c"), 1)));
+    }
+
+    @Test
+    void waitlistPageExactStringWithAndWithoutCursor() {
+        assertEquals("{\"learnerIds\":[\"a\\nb\",\"c\"],\"nextAfter\":9223372036854775807}",
+                Json.waitlistPage(WaitlistPage.of(List.of("a\nb", "c"), OptionalLong.of(Long.MAX_VALUE))));
+        assertEquals("{\"learnerIds\":[],\"nextAfter\":null}", Json.waitlistPage(WaitlistPage.of(List.of(),
+                OptionalLong.empty())));
+    }
+
+    @Test
+    void summaryExactStringCarriesCountsOnly() {
+        assertEquals("{\"offeringId\":\"CS201\",\"capacity\":3,\"enrolledCount\":2,\"waitlistedCount\":7,"
+                + "\"availableSeats\":1}", Json.summary(new OfferingSummary("CS201", 3, 2, 7)));
     }
 }

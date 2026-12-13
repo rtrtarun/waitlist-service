@@ -4,6 +4,8 @@ import com.assessment.waitlist.api.StoreReadiness;
 import com.assessment.waitlist.logging.LogFields;
 import com.assessment.waitlist.logging.RequestContext;
 import com.assessment.waitlist.logging.RequestIds;
+import com.assessment.waitlist.model.WaitlistPage;
+import com.assessment.waitlist.model.WaitlistPageStatus;
 import com.assessment.waitlist.security.AccessDeniedException;
 import com.assessment.waitlist.security.AuthenticationException;
 import com.assessment.waitlist.security.LogSanitizer;
@@ -142,6 +144,8 @@ public final class WaitlistHttpServer {
         READY("/v1/health/ready", "GET"),
         CONTRACT("/v1/openapi.yaml", "GET"),
         OFFERING("/v1/offering", "GET"),
+        WAITLIST("/v1/offering/waitlist", "GET"),
+        SUMMARY("/v1/offering/summary", "GET"),
         ENROLLMENT("/v1/offering/enrollments/{learnerId}", "PUT, DELETE"),
         LEARNER("/v1/learners/{learnerId}", "PUT"),
         /** No route matches: logged under this fixed word, never the raw path. */
@@ -167,6 +171,10 @@ public final class WaitlistHttpServer {
                     return CONTRACT;
                 } else if (seg.length == 3 && resource.equals("offering")) {
                     return OFFERING;
+                } else if (seg.length == 4 && resource.equals("offering") && seg[3].equals("waitlist")) {
+                    return WAITLIST;
+                } else if (seg.length == 4 && resource.equals("offering") && seg[3].equals("summary")) {
+                    return SUMMARY;
                 } else if (seg.length == 5 && resource.equals("offering") && seg[3].equals("enrollments")) {
                     return ENROLLMENT;
                 } else if (seg.length == 4 && resource.equals("learners")) {
@@ -221,6 +229,8 @@ public final class WaitlistHttpServer {
         try { // step 5: exactly one SecuredWaitlistService call, then encode
             switch (route) {
                 case OFFERING -> send(ex, 200, Json.snapshot(secured.snapshot(principal)));
+                case WAITLIST -> sendWaitlistPage(ex, principal);
+                case SUMMARY -> send(ex, 200, Json.summary(secured.summary(principal)));
                 case ENROLLMENT -> {
                     if (method.equals("PUT")) {
                         var result = secured.enroll(principal, learnerId);
@@ -326,6 +336,89 @@ public final class WaitlistHttpServer {
         return courses;
     }
 
+    /** Page size when the request has no {@code limit} (openapi.yaml). The range check is the domain's. */
+    static final int DEFAULT_PAGE_LIMIT = 50;
+
+    /** Written in place of a paging value that is not a plain number or is repeated; the domain rejects it. */
+    private static final int INVALID_PAGING_VALUE = -1;
+
+    /** Fixed text: never the offending value (rule 5). */
+    static final String INVALID_PAGING_DETAIL = "Invalid paging parameters: after must be an integer of 0 or more"
+            + " and limit an integer from 1 to " + WaitlistPage.MAX_LIMIT + ", each given at most once.";
+
+    /** The parsed {@code after} and {@code limit} of a waitlist request; either may be {@link #INVALID_PAGING_VALUE}. */
+    record Paging(long after, int limit) {
+    }
+
+    /**
+     * One call: the secured service checks the permission first (a learner gets 403 whatever the parameters), then the
+     * domain checks the range. A bad value is never echoed: the 400 detail is fixed text.
+     */
+    private void sendWaitlistPage(HttpExchange ex, Principal principal) throws IOException {
+        Paging paging = paging(ex.getRequestURI().getRawQuery());
+        WaitlistPage page = secured.waitlistPage(principal, paging.after(), paging.limit());
+        if (page.status() == WaitlistPageStatus.INVALID_REQUEST) {
+            problem(ex, 400, "Bad Request", "BAD_REQUEST", INVALID_PAGING_DETAIL);
+        } else {
+            send(ex, 200, Json.waitlistPage(page));
+        }
+    }
+
+    /**
+     * Parses {@code after} (default 0, the head) and {@code limit} (default {@link #DEFAULT_PAGE_LIMIT}) from a raw
+     * query string. Names and values are percent-decoded and names are case-sensitive; other parameters are ignored.
+     * A value that is not 1 to 19 ASCII digits fitting a long, or a parameter given more than once (after decoding),
+     * becomes {@link #INVALID_PAGING_VALUE}, so the request fails the domain's range check after the permission check,
+     * like an out-of-range number. This is syntax only: the range itself is the domain's.
+     */
+    static Paging paging(String rawQuery) {
+        long after = 0;
+        long limit = DEFAULT_PAGE_LIMIT;
+        boolean seenAfter = false;
+        boolean seenLimit = false;
+        if (rawQuery != null) {
+            for (String pair : rawQuery.split("&")) {
+                int eq = pair.indexOf('=');
+                String name;
+                String value;
+                try {
+                    name = decode(eq < 0 ? pair : pair.substring(0, eq));
+                    value = eq < 0 ? "" : decode(pair.substring(eq + 1));
+                } catch (IllegalArgumentException e) {
+                    // Not expected (the JDK server rejects bad escapes): an undecodable name could be either parameter.
+                    return new Paging(INVALID_PAGING_VALUE, INVALID_PAGING_VALUE);
+                }
+                if (name.equals("after")) {
+                    after = seenAfter ? INVALID_PAGING_VALUE : digits(value);
+                    seenAfter = true;
+                } else if (name.equals("limit")) {
+                    limit = seenLimit ? INVALID_PAGING_VALUE : digits(value);
+                    seenLimit = true;
+                }
+            }
+        }
+        int limitValue = (limit < 0 || limit > Integer.MAX_VALUE) ? INVALID_PAGING_VALUE : (int) limit;
+        return new Paging(after, limitValue);
+    }
+
+    /** The value of 1 to 19 ASCII digits if it fits a long, else {@link #INVALID_PAGING_VALUE}. No sign, space or other digits. */
+    private static long digits(String value) {
+        if (value.isEmpty() || value.length() > 19) {
+            return INVALID_PAGING_VALUE;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') { // Long.parseLong alone would also accept a sign and non-ASCII digits
+                return INVALID_PAGING_VALUE;
+            }
+        }
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            return INVALID_PAGING_VALUE; // 19 digits above Long.MAX_VALUE
+        }
+    }
+
     private void methodNotAllowed(HttpExchange ex, String allowed) throws IOException {
         ex.getResponseHeaders().set("Allow", allowed);
         problem(ex, 405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Allowed: " + allowed);
@@ -385,7 +478,7 @@ public final class WaitlistHttpServer {
 
     static List<String> supportedRoutes() {
         return List.of("GET /v1/health", "GET /v1/health/ready", "GET /v1/openapi.yaml", "GET /v1/offering",
-                "PUT /v1/offering/enrollments/{learnerId}", "DELETE /v1/offering/enrollments/{learnerId}",
+                "GET /v1/offering/waitlist", "GET /v1/offering/summary", "PUT /v1/offering/enrollments/{learnerId}", "DELETE /v1/offering/enrollments/{learnerId}",
                 "PUT /v1/learners/{learnerId}");
     }
 }

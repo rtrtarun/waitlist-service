@@ -6,6 +6,8 @@ import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.EnrollResult;
 import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingSnapshot;
+import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.WaitlistPage;
 import java.lang.System.Logger.Level;
 import java.util.Objects;
 import java.util.Set;
@@ -34,9 +36,9 @@ public final class SecuredWaitlistService {
     /** Written as {@code target} for operations that have none (the snapshot). Unquoted, so never a learner id. */
     private static final String NO_TARGET = "-";
 
-    /** Operation names written to the decision log (security-design 8). */
+    /** Operation names written to the decision log (security-design 8; WAITLIST_PAGE and SUMMARY from H2-01). */
     private enum Operation {
-        SNAPSHOT, ENROLL, DROP, PUT_LEARNER
+        SNAPSHOT, WAITLIST_PAGE, SUMMARY, ENROLL, DROP, PUT_LEARNER
     }
 
     private final CourseOfferingService offering;
@@ -54,6 +56,29 @@ public final class SecuredWaitlistService {
             throw deny(principal, Operation.SNAPSHOT, NO_TARGET, Permission.OFFERING_READ);
         }
         return run(principal, Operation.SNAPSHOT, NO_TARGET, Level.DEBUG, offering::getSnapshot, s -> "OK");
+    }
+
+    /**
+     * One page of the waitlist; needs {@link Permission#OFFERING_READ} (H2-01). The permission is checked first, so a
+     * caller without it is denied whatever the paging arguments; invalid arguments then come back from the domain as
+     * {@code INVALID_REQUEST}, logged as the outcome.
+     */
+    public WaitlistPage waitlistPage(Principal principal, long after, int limit) {
+        requirePrincipal(principal);
+        if (!AccessPolicy.canViewOffering(principal)) {
+            throw deny(principal, Operation.WAITLIST_PAGE, NO_TARGET, Permission.OFFERING_READ);
+        }
+        return run(principal, Operation.WAITLIST_PAGE, NO_TARGET, Level.DEBUG,
+                () -> offering.getWaitlistPage(after, limit), p -> p.status().name());
+    }
+
+    /** Counts-only summary of the offering; needs {@link Permission#OFFERING_READ} (H2-01). */
+    public OfferingSummary summary(Principal principal) {
+        requirePrincipal(principal);
+        if (!AccessPolicy.canViewOffering(principal)) {
+            throw deny(principal, Operation.SUMMARY, NO_TARGET, Permission.OFFERING_READ);
+        }
+        return run(principal, Operation.SUMMARY, NO_TARGET, Level.DEBUG, offering::getSummary, s -> "OK");
     }
 
     /** Enroll {@code learnerId}; needs ownership of that id ({@link Permission#ENROLLMENT_SELF}) or ENROLLMENT_ANY. */

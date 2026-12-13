@@ -10,12 +10,17 @@ import com.assessment.waitlist.model.EnrollStatus;
 import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
+import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.WaitlistPage;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.SequencedSet;
 import java.util.Set;
 import java.util.TreeSet;
@@ -36,6 +41,13 @@ public class InMemoryCourseOfferingService implements CourseOfferingService, Sto
     private final ReentrantLock lock = new ReentrantLock();
     private final SequencedSet<String> enrolled = new LinkedHashSet<>();
     private final SequencedSet<String> waitlist = new LinkedHashSet<>();
+    /**
+     * Queue key of every waitlisted learner (H2-01), the in-memory counterpart of PostgreSQL's {@code queue_seq}: its
+     * join number, assigned when it joins the tail and kept until it leaves, so a page cursor does not shift when a
+     * learner ahead of it leaves. Same lock as {@link #waitlist}; holds exactly the waitlisted ids.
+     */
+    private final Map<String, Long> queueKeys = new HashMap<>();
+    private long lastQueueKey; // guarded by lock; the first learner to join gets 1
 
     public InMemoryCourseOfferingService(OfferingConfig config, LearnerDirectory learnerDirectory) {
         this.config = Objects.requireNonNull(config, "config must not be null");
@@ -73,6 +85,7 @@ public class InMemoryCourseOfferingService implements CourseOfferingService, Sto
                 return new EnrollResult(EnrollStatus.ENROLLED, learnerId, Optional.empty(), Set.of(), "Enrolled.");
             }
             waitlist.add(learnerId);
+            queueKeys.put(learnerId, ++lastQueueKey);
             return new EnrollResult(EnrollStatus.WAITLISTED, learnerId, Optional.of(waitlist.size()), Set.of(),
                     "Offering is full; added to waitlist.");
         } finally {
@@ -93,6 +106,7 @@ public class InMemoryCourseOfferingService implements CourseOfferingService, Sto
             if (enrolled.remove(learnerId)) {
                 result = promoteAfterDrop(learnerId, lookupFailures);
             } else if (waitlist.remove(learnerId)) {
+                queueKeys.remove(learnerId);
                 result = new DropResult(DropStatus.REMOVED_FROM_WAITLIST, learnerId, Optional.empty(), List.of(),
                         "Removed from waitlist; no seat opened.");
             } else {
@@ -118,6 +132,46 @@ public class InMemoryCourseOfferingService implements CourseOfferingService, Sto
         }
     }
 
+    /**
+     * Walks the waitlist from the head under the lock, skipping ids whose queue key is not above {@code after}, and
+     * reads one id past the page to know whether another page follows. O(position of the cursor + limit).
+     */
+    @Override
+    public WaitlistPage getWaitlistPage(long after, int limit) {
+        if (!WaitlistPage.isValidRequest(after, limit)) {
+            return WaitlistPage.invalidRequest();
+        }
+        lock.lock();
+        try {
+            List<String> ids = new ArrayList<>(Math.min(limit, waitlist.size()));
+            long lastKey = 0;
+            for (String id : waitlist) {
+                long key = queueKeys.get(id);
+                if (key <= after) {
+                    continue;
+                }
+                if (ids.size() == limit) {
+                    return WaitlistPage.of(ids, OptionalLong.of(lastKey)); // someone waits behind this page
+                }
+                ids.add(id);
+                lastKey = key;
+            }
+            return WaitlistPage.of(ids, OptionalLong.empty());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public OfferingSummary getSummary() {
+        lock.lock();
+        try {
+            return new OfferingSummary(config.offeringId(), config.capacity(), enrolled.size(), waitlist.size());
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /** State lives in this process, so the store is always ready. */
     @Override
     public boolean isReady() {
@@ -133,6 +187,7 @@ public class InMemoryCourseOfferingService implements CourseOfferingService, Sto
             String candidateId = it.next();
             if (isEligibleCandidate(candidateId, lookupFailures)) {
                 it.remove();
+                queueKeys.remove(candidateId);
                 enrolled.add(candidateId);
                 promoted = Optional.of(candidateId);
                 break;

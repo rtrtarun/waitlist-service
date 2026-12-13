@@ -89,7 +89,7 @@ The owner chose to submit before the whole cut line in section 5 was built. Stat
 | H2-02 readiness probe, H2-06 Testcontainers | Included |
 | **T-07 end-to-end suite** | **Not built.** Covered meanwhile by in-process HTTP tests with real tokens and by the CI smoke call on the built image |
 | **T-08 coverage and mutation gates** | **Not built.** JaCoCo reports 90.8% line and 92.2% branch, but no gate enforces it and PIT was not run |
-| **H2-01 paginated waitlist** | **Not built.** `GET /v1/offering` returns unbounded lists (staff-only) |
+| H2-01 paginated waitlist | Included: `GET /v1/offering/waitlist` (keyset paging) and `/summary`; the lists in `GET /v1/offering` are deprecated, not removed |
 | T-10 test documentation sync | Done as part of SUB-01 for the figures that changed |
 
 None of the missing items is an assessment acceptance criterion; all are production-hardening extras the owner had added beyond the brief.
