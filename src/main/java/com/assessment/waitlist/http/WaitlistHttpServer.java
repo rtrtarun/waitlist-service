@@ -1,6 +1,9 @@
 package com.assessment.waitlist.http;
 
 import com.assessment.waitlist.api.StoreReadiness;
+import com.assessment.waitlist.logging.LogFields;
+import com.assessment.waitlist.logging.RequestContext;
+import com.assessment.waitlist.logging.RequestIds;
 import com.assessment.waitlist.security.AccessDeniedException;
 import com.assessment.waitlist.security.AuthenticationException;
 import com.assessment.waitlist.security.LogSanitizer;
@@ -72,19 +75,58 @@ public final class WaitlistHttpServer {
     }
 
     private void handle(HttpExchange ex) throws IOException {
-        // The exchange is closed only after the response (or the 500) has been sent.
-        try {
-            try (InputStream in = ex.getRequestBody()) {
-                in.readNBytes(MAX_BODY_BYTES); // bodies are not used; bound what we read
+        long startNanos = System.nanoTime();
+        // Request id: the caller's X-Request-Id only if it has the safe shape, else a new UUID. Set before anything can
+        // answer, so every response this handler writes (2xx to 5xx, public routes included) echoes it.
+        String requestId = RequestIds.resolve(ex.getRequestHeaders().get(RequestIds.HEADER));
+        ex.getResponseHeaders().set(RequestIds.HEADER, requestId);
+        try (RequestContext ignored = RequestContext.open(requestId)) {
+            Route route = Route.UNMATCHED;
+            // The exchange is closed only after the response (or the 500) has been sent.
+            try {
+                route = Route.of(ex.getRequestURI().getRawPath());
+                try (InputStream in = ex.getRequestBody()) {
+                    in.readNBytes(MAX_BODY_BYTES); // bodies are not used; bound what we read
+                }
+                route(ex, route);
+            } catch (RuntimeException e) {
+                // Class name only: messages and stack traces can carry raw ids (rule 5).
+                LOG.log(System.Logger.Level.ERROR, "Unhandled error serving request: {0}", e.getClass().getName());
+                internalError(ex);
+            } finally {
+                try {
+                    logAccess(ex, route, startNanos);
+                } finally {
+                    ex.close();
+                }
             }
-            route(ex);
-        } catch (RuntimeException e) {
-            // Class name only: messages and stack traces can carry raw ids (rule 5).
-            LOG.log(System.Logger.Level.ERROR, "Unhandled error serving request: {0}", e.getClass().getName());
-            internalError(ex);
-        } finally {
-            ex.close();
         }
+    }
+
+    /**
+     * The one access line per request. Writes only values from fixed sets: an allow-listed method name, the route
+     * template (never the raw path, which can hold a learner id), the status and the duration. The request id and the
+     * subject (when authenticated, already sanitized) are added by the log formatter from the request context. No
+     * header, token or body ever reaches it. Successful liveness and readiness probes are DEBUG (an orchestrator
+     * calls them every few seconds); every other request, and a failed probe, is INFO.
+     */
+    private static void logAccess(HttpExchange ex, Route route, long startNanos) {
+        int status = Math.max(ex.getResponseCode(), 0); // 0: nothing was sent (the connection failed first)
+        long millis = (System.nanoTime() - startNanos) / 1_000_000L;
+        boolean probe = (route == Route.HEALTH || route == Route.READY) && status >= 200 && status < 300;
+        LOG.log(probe ? System.Logger.Level.DEBUG : System.Logger.Level.INFO, "access", LogFields.of(
+                "method", safeMethod(ex.getRequestMethod()),
+                "route", route.template,
+                "status", status,
+                "durationMs", millis));
+    }
+
+    private static final Set<String> KNOWN_METHODS =
+            Set.of("GET", "PUT", "DELETE", "POST", "HEAD", "OPTIONS", "PATCH", "TRACE", "CONNECT");
+
+    /** The method if it is a standard one, else {@code OTHER}: the method token is caller-controlled. */
+    private static String safeMethod(String method) {
+        return method != null && KNOWN_METHODS.contains(method) ? method : "OTHER";
     }
 
     private void internalError(HttpExchange ex) throws IOException {
@@ -94,37 +136,53 @@ public final class WaitlistHttpServer {
         problem(ex, 500, "Internal Server Error", "INTERNAL_ERROR", "Unexpected server error.");
     }
 
-    private enum Route { HEALTH, READY, CONTRACT, OFFERING, ENROLLMENT, LEARNER }
+    /** The known routes with their template (the only path text the access log may carry) and allowed methods. */
+    private enum Route {
+        HEALTH("/v1/health", "GET"),
+        READY("/v1/health/ready", "GET"),
+        CONTRACT("/v1/openapi.yaml", "GET"),
+        OFFERING("/v1/offering", "GET"),
+        ENROLLMENT("/v1/offering/enrollments/{learnerId}", "PUT, DELETE"),
+        LEARNER("/v1/learners/{learnerId}", "PUT"),
+        /** No route matches: logged under this fixed word, never the raw path. */
+        UNMATCHED("unmatched", null);
+
+        final String template;
+        final String allowed;
+
+        Route(String template, String allowed) {
+            this.template = template;
+            this.allowed = allowed;
+        }
+
+        static Route of(String rawPath) {
+            String[] seg = rawPath.split("/", -1); // ["", "v1", ...]
+            if (seg.length >= 3 && seg[1].equals("v1")) {
+                String resource = seg[2];
+                if (seg.length == 3 && resource.equals("health")) {
+                    return HEALTH;
+                } else if (seg.length == 4 && resource.equals("health") && seg[3].equals("ready")) {
+                    return READY;
+                } else if (seg.length == 3 && resource.equals("openapi.yaml")) {
+                    return CONTRACT;
+                } else if (seg.length == 3 && resource.equals("offering")) {
+                    return OFFERING;
+                } else if (seg.length == 5 && resource.equals("offering") && seg[3].equals("enrollments")) {
+                    return ENROLLMENT;
+                } else if (seg.length == 4 && resource.equals("learners")) {
+                    return LEARNER;
+                }
+            }
+            return UNMATCHED;
+        }
+    }
 
     /** Security-design 5.5: steps 1 (route, 404), 2 (public allow-list), 3 (authenticate), 4 (method, 405), 5 (one call). */
-    private void route(HttpExchange ex) throws IOException {
+    private void route(HttpExchange ex, Route route) throws IOException {
         String method = ex.getRequestMethod();
         String[] seg = ex.getRequestURI().getRawPath().split("/", -1); // ["", "v1", ...]
-        Route route = null;
-        String allowed = null;
-        if (seg.length >= 3 && seg[1].equals("v1")) {
-            String resource = seg[2];
-            if (seg.length == 3 && resource.equals("health")) {
-                route = Route.HEALTH;
-                allowed = "GET";
-            } else if (seg.length == 4 && resource.equals("health") && seg[3].equals("ready")) {
-                route = Route.READY;
-                allowed = "GET";
-            } else if (seg.length == 3 && resource.equals("openapi.yaml")) {
-                route = Route.CONTRACT;
-                allowed = "GET";
-            } else if (seg.length == 3 && resource.equals("offering")) {
-                route = Route.OFFERING;
-                allowed = "GET";
-            } else if (seg.length == 5 && resource.equals("offering") && seg[3].equals("enrollments")) {
-                route = Route.ENROLLMENT;
-                allowed = "PUT, DELETE";
-            } else if (seg.length == 4 && resource.equals("learners")) {
-                route = Route.LEARNER;
-                allowed = "PUT";
-            }
-        }
-        if (route == null) {
+        String allowed = route.allowed;
+        if (route == Route.UNMATCHED) {
             notFound(ex); // step 1: no authentication needed to learn that a path does not exist
             return;
         }
@@ -208,7 +266,12 @@ public final class WaitlistHttpServer {
         }
         try {
             Principal principal = verifier.verify(token);
-            return principal != null ? principal : unauthorized(ex, true);
+            if (principal == null) {
+                return unauthorized(ex, true);
+            }
+            // The subject is caller-influenced (it comes from the token): the shared sanitizer, then the log context.
+            RequestContext.setCurrentSubject(LogSanitizer.sanitize(principal.subject()));
+            return principal;
         } catch (AuthenticationException e) {
             LOG.log(System.Logger.Level.DEBUG, "token rejected: {0}", LogSanitizer.sanitize(e.getMessage()));
             return unauthorized(ex, true);

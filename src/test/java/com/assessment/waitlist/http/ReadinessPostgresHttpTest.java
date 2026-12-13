@@ -96,8 +96,7 @@ class ReadinessPostgresHttpTest {
         HttpRequest req = HttpRequest.newBuilder(URI.create(base + READY))
                 .GET().build(); // public: no Authorization header
         HttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());
-        OpenApiContract.assertConforms("GET", READY, res.statusCode(),
-                res.headers().firstValue("Content-Type").orElse(null), res.body());
+        OpenApiContract.assertConforms("GET", READY, res.statusCode(), res.headers().firstValue("Content-Type").orElse(null), res.body(), OpenApiContract.headers(res));
         return res;
     }
 

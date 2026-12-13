@@ -73,7 +73,7 @@ Domain-specific persistence rules that must survive the migration: one row per l
 | Checklist item | Current | Target | Gap / priority |
 |---|---|---|---|
 | Health and metrics | `/v1/health` liveness only | Actuator `/actuator/health/liveness` and `/readiness` (readiness includes DB), Prometheus metrics: enroll/drop counts by status, promotions, skipped-learner count, lock wait time, pool usage | Add readiness + metrics. High |
-| Logging and tracing | `System.Logger` plain text | JSON logs (Logback + Logstash encoder) with `traceId`/`spanId` and `offeringId`/`learnerId` as fields; Micrometer Tracing + OpenTelemetry | Add. Medium |
+| Logging and tracing | JSON logs on standard output with `requestId` (H2-05, done); no traces yet | JSON logs (Logback + Logstash encoder) with `traceId`/`spanId` and `offeringId`/`learnerId` as fields; Micrometer Tracing + OpenTelemetry | Add. Medium |
 | Testing pyramid | JUnit 5; abstract behavioral suite on both implementations; jqwik property tests against a reference model on both stores; PostgreSQL integration tests (restart, drift, migration, two-instance bursts, outage); security unit tests; HTTP tests with every exchange validated against the OpenAPI file; real PostgreSQL via Compose test profile; ArchUnit rules; Testcontainers for the PostgreSQL suite; JaCoCo report; CI on every PR (not built: end-to-end, coverage and mutation gates, T-07 and T-08) | Keep unit/behavioral suite; Mockito only at true boundaries; replace the Compose-based DB tests with Testcontainers so CI needs only Docker; add a high-contention concurrency test against PostgreSQL | Swap to Testcontainers. Medium |
 | Containerization | Multi-stage build, JRE-only image, non-root user, `-XX:MaxRAMPercentage=75` | Distroless or Alpine JRE (or Cloud Native Buildpacks), read-only root filesystem, container health probe against readiness, SBOM/image scan in CI | Minor hardening. Low |
 
@@ -85,7 +85,7 @@ Order is by risk reduction per unit of work. Each step keeps the abstract behavi
 2. Pagination on the waitlist, counts-only snapshot.
 3. RFC 9457 error bodies (done, S1-04); readiness probe with a DB check (done, H2-02); Prometheus-style metrics.
 4. Flyway baseline from the current `schema.sql`; audit columns.
-5. JSON logging with trace ids; Hikari leak detection and pool metrics.
+5. JSON logging with request ids (done, H2-05); trace ids; Hikari leak detection and pool metrics.
 6. Testcontainers replacing the Compose test database.
 7. Idempotency-Key support; outbox table when notifications are required.
 
