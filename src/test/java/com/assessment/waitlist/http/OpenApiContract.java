@@ -30,8 +30,9 @@ import java.util.stream.Collectors;
 /**
  * Test helper: validates HTTP exchanges against the published OpenAPI file (test-strategy 6.5).
  * Every HTTP test exchange passes through {@link #assertConforms}; nothing else duplicates this logic.
+ * Public so that the end-to-end client in the {@code e2e} package uses the same choke point (test-strategy 6.7).
  */
-final class OpenApiContract {
+public final class OpenApiContract {
     static final String SPEC_RESOURCE = "/openapi/openapi.yaml";
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String SPEC = loadSpec();
@@ -52,7 +53,7 @@ final class OpenApiContract {
         }
     }
 
-    static String specText() {
+    public static String specText() {
         return SPEC;
     }
 
@@ -88,7 +89,7 @@ final class OpenApiContract {
      * The headers of a real response, for the validator. Names are canonicalised for the headers the contract
      * declares, because {@code java.net.http} lower-cases them.
      */
-    static Map<String, String> headers(java.net.http.HttpResponse<?> res) {
+    public static Map<String, String> headers(java.net.http.HttpResponse<?> res) {
         Map<String, String> out = new java.util.HashMap<>();
         res.headers().map().forEach((name, values) -> {
             if (!values.isEmpty()) {
@@ -111,8 +112,8 @@ final class OpenApiContract {
      * The one assertion for HTTP exchanges: fails with the validator's report unless the exchange conforms. The
      * response headers are validated too, so a missing X-Request-Id fails (it is declared required).
      */
-    static void assertConforms(String method, String pathAndQuery, int status, String contentType, String body,
-                               Map<String, String> responseHeaders) {
+    public static void assertConforms(String method, String pathAndQuery, int status, String contentType, String body,
+                                      Map<String, String> responseHeaders) {
         ValidationReport report = validate(method, pathAndQuery, status, contentType, body, responseHeaders);
         if (report.hasErrors()) {
             throw new AssertionError("Contract violation for " + method + " " + pathAndQuery + " -> " + status

@@ -85,6 +85,81 @@ services:
       TEST_DATABASE_PASSWORD: ${POSTGRES_PASSWORD}
     command: mvn -B verify
 
+  # ---- End-to-end stack, profile e2e (docs/test-strategy.md 6.7). Run it only with `bash scripts/e2e.sh`,
+  # which removes these containers afterwards. No host ports, no fixed container names and its own network, so it
+  # runs beside the app stack (and other checkouts' stacks) and cannot reach the app's db. NEVER run
+  # `docker compose --profile e2e down -v`: that also removes the app stack and deletes its pgdata volume.
+  e2edb:
+    profiles: ["e2e"]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: waitlist
+      POSTGRES_USER: waitlist
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (see .env.example)}
+    tmpfs:
+      - /var/lib/postgresql/data
+    networks: [e2e]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U waitlist -d waitlist"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # Two API containers from the same Dockerfile on one database, with a fixed offering and HMAC dev auth.
+  e2eapi: &e2eapi
+    profiles: ["e2e"]
+    build: .
+    depends_on:
+      e2edb:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: jdbc:postgresql://e2edb:5432/waitlist
+      DB_USER: waitlist
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (see .env.example)}
+      OFFERING_ID: E2E101
+      CAPACITY: "3"
+      PREREQUISITES: CS101
+      AUTH_ISSUER: ${AUTH_ISSUER:?set AUTH_ISSUER in .env (see .env.example)}
+      AUTH_AUDIENCE: ${AUTH_AUDIENCE:?set AUTH_AUDIENCE in .env (see .env.example)}
+      AUTH_HMAC_SECRET: ${AUTH_HMAC_SECRET:?set AUTH_HMAC_SECRET in .env (see .env.example)}
+      AUTH_ROLES_CLAIM: roles
+    networks: [e2e]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/v1/health/ready || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 1s
+
+  e2eapi2: *e2eapi
+
+  # Maven runner for the *E2EIT classes (Failsafe, profile e2e); scripts/e2e.sh passes -Dgroups per phase.
+  e2e:
+    profiles: ["e2e"]
+    image: maven:3.9-eclipse-temurin-21
+    depends_on:
+      e2eapi:
+        condition: service_healthy
+      e2eapi2:
+        condition: service_healthy
+    working_dir: /work
+    volumes:
+      - .:/work
+      - m2:/root/.m2
+    environment:
+      E2E_BASE_URL: http://e2eapi:8080
+      E2E_BASE_URL_2: http://e2eapi2:8080
+      AUTH_ISSUER: ${AUTH_ISSUER:?set AUTH_ISSUER in .env (see .env.example)}
+      AUTH_AUDIENCE: ${AUTH_AUDIENCE:?set AUTH_AUDIENCE in .env (see .env.example)}
+      AUTH_HMAC_SECRET: ${AUTH_HMAC_SECRET:?set AUTH_HMAC_SECRET in .env (see .env.example)}
+      AUTH_ROLES_CLAIM: roles
+    networks: [e2e]
+    command: mvn -B -Pe2e verify
+
+networks:
+  e2e:
+
 volumes:
   pgdata:
   m2:
