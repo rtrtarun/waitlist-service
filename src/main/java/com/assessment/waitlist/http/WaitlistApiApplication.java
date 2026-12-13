@@ -3,6 +3,7 @@ package com.assessment.waitlist.http;
 import com.assessment.waitlist.api.CourseOfferingService;
 import com.assessment.waitlist.api.LearnerRegistry;
 import com.assessment.waitlist.api.StoreReadiness;
+import com.assessment.waitlist.logging.JsonLogging;
 import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.persistence.Database;
 import com.assessment.waitlist.persistence.PostgresCourseOfferingService;
@@ -28,6 +29,7 @@ import java.net.InetSocketAddress;
  *       a message naming the variable (never its value). HMAC mode is for development: mint tokens with
  *       {@code com.assessment.waitlist.security.DevTokenCli} (security-design 4.6)</li>
  * </ul>
+ * Logs are one JSON object per line on standard output ({@link JsonLogging}).
  */
 public final class WaitlistApiApplication {
     private static final System.Logger LOG = System.getLogger(WaitlistApiApplication.class.getName());
@@ -35,11 +37,12 @@ public final class WaitlistApiApplication {
     private WaitlistApiApplication() {}
 
     public static void main(String[] args) throws Exception {
+        JsonLogging.install(); // first: every later line, including a configuration error, is one JSON object
         try {
             run();
         } catch (IllegalArgumentException e) {
             // Configuration errors name variables, never values: message only, no stack trace.
-            System.err.println(e.getMessage());
+            LOG.log(System.Logger.Level.ERROR, "Startup failed: {0}", e.getMessage());
             System.exit(1);
         }
     }
@@ -84,6 +87,6 @@ public final class WaitlistApiApplication {
         }));
         server.start();
         LOG.log(System.Logger.Level.INFO, "Waitlist API listening on http://{0}:{1}  (contract: /v1/openapi.yaml)",
-                address.getHostAddress(), server.port());
+                address.getHostAddress(), String.valueOf(server.port())); // a String: a number would print as 8,080
     }
 }

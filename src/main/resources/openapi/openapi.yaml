@@ -23,6 +23,12 @@ info:
     to call it. A LEARNER may enroll or drop only their own learnerId (the token subject); REGISTRAR and
     ADMIN may do so for any learner.
 
+    Request ids: send an optional `X-Request-Id` header (1 to 64 characters from A-Z, a-z, 0-9, `.`, `_`, `-`);
+    any other value, or several of them, is ignored and replaced by a generated UUID. Every response written by the
+    application, including 401, 403, 404, 405, 400 and 500 and the public routes, echoes the id in `X-Request-Id`,
+    and the same id is on every log line of the request. The plain-HTML 400 that the server itself writes before the
+    application runs has no `X-Request-Id`.
+
     Breaking change: earlier releases of this API required no authentication. Existing callers that send
     no bearer token now receive 401 and must obtain a token before calling any operation except
     GET /v1/health, GET /v1/health/ready and GET /v1/openapi.yaml.
@@ -46,6 +52,9 @@ paths:
       responses:
         '200':
           description: Snapshot
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
           content:
             application/json:
               schema:
@@ -70,36 +79,54 @@ paths:
       responses:
         '201':
           description: ENROLLED
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/EnrollResult'
         '202':
           description: WAITLISTED (offering full; waitlistPosition is 1-based)
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/EnrollResult'
         '400':
           description: INVALID_REQUEST (blank or untrimmed learnerId)
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/EnrollResult'
         '404':
           description: LEARNER_NOT_FOUND
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/EnrollResult'
         '409':
           description: ALREADY_ENROLLED or ALREADY_WAITLISTED
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/EnrollResult'
         '422':
           description: PREREQUISITE_NOT_MET (missingPrerequisites lists the gaps)
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
           content:
             application/json:
               schema:
@@ -118,18 +145,27 @@ paths:
       responses:
         '200':
           description: DROPPED (promotedLearnerId may be null) or REMOVED_FROM_WAITLIST
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DropResult'
         '400':
           description: INVALID_REQUEST
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DropResult'
         '404':
           description: NOT_ENROLLED (unknown or already dropped); state unchanged
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
           content:
             application/json:
               schema:
@@ -159,6 +195,9 @@ paths:
       responses:
         '200':
           description: Learner stored
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
           content:
             application/json:
               schema:
@@ -181,6 +220,9 @@ paths:
       responses:
         '200':
           description: Service is up
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
           content:
             application/json:
               schema:
@@ -204,6 +246,9 @@ paths:
       responses:
         '200':
           description: The store answered in time
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
           content:
             application/json:
               schema:
@@ -225,6 +270,9 @@ paths:
       responses:
         '200':
           description: OpenAPI document
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
           content:
             application/yaml:
               schema:
@@ -235,6 +283,18 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+  headers:
+    XRequestId:
+      description: >
+        Correlation id of the request, on every response the application writes (2xx to 5xx, public routes
+        included). It is the caller's X-Request-Id request header when that is a single header of 1 to 64
+        characters from A-Z, a-z, 0-9, dot, underscore and hyphen; otherwise a new UUID. The same id is on every
+        log line written for the request.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+        pattern: '^[A-Za-z0-9._-]{1,64}$'
   parameters:
     LearnerId:
       name: learnerId
@@ -247,6 +307,8 @@ components:
     Unauthorized:
       description: Missing or invalid bearer token (problem details, code UNAUTHORIZED; fixed detail text, never the reason)
       headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
         WWW-Authenticate:
           description: Bearer realm="waitlist"; adds error="invalid_token" when a token was presented and rejected.
           schema:
@@ -257,24 +319,36 @@ components:
             $ref: '#/components/schemas/Problem'
     Forbidden:
       description: Authenticated but not allowed (problem details, code FORBIDDEN; fixed detail text)
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     BadRequest:
       description: Invalid input (problem details, code BAD_REQUEST)
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     ServiceUnavailable:
       description: The store did not answer within 2 seconds (problem details, code SERVICE_UNAVAILABLE; fixed detail text, never the store's error)
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     InternalError:
       description: Unexpected server error (problem details, code INTERNAL_ERROR; no state is changed by the failed request)
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
       content:
         application/problem+json:
           schema:

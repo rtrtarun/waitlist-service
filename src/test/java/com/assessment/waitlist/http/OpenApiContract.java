@@ -58,6 +58,12 @@ final class OpenApiContract {
 
     /** Validates one exchange. {@code pathAndQuery} is the raw request target, e.g. {@code /v1/learners/a?completedCourses=X}. */
     static ValidationReport validate(String method, String pathAndQuery, int status, String contentType, String body) {
+        return validate(method, pathAndQuery, status, contentType, body, Map.of());
+    }
+
+    /** As above, also giving the validator the response headers (H2-05: the declared {@code X-Request-Id}). */
+    static ValidationReport validate(String method, String pathAndQuery, int status, String contentType, String body,
+                                     Map<String, String> responseHeaders) {
         int q = pathAndQuery.indexOf('?');
         String path = q < 0 ? pathAndQuery : pathAndQuery.substring(0, q);
         SimpleRequest.Builder req = new SimpleRequest.Builder(method, path);
@@ -76,6 +82,7 @@ final class OpenApiContract {
         if (body != null && !body.isEmpty()) {
             res.withBody(body);
         }
+        responseHeaders.forEach(res::withHeader);
         return VALIDATOR.validate(req.build(), res.build());
     }
 

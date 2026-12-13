@@ -373,6 +373,8 @@ class WaitlistHttpApiTest {
             jul.removeHandler(capture);
             jul.setLevel(previous);
         }
+        // H2-05: the access line ("access", written by this class too) is not a rejection line; it is tested in RequestIdAccessLogHttpTest.
+        lines.removeIf("access"::equals);
         assertEquals(1, lines.size(), lines.toString());
         assertTrue(lines.get(0).startsWith("token rejected: ") && lines.get(0).length() > "token rejected: ".length(), lines.get(0));
         assertFalse(lines.get(0).contains(bad) || lines.get(0).contains(adminToken));
