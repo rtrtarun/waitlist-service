@@ -27,7 +27,7 @@ Status key: **Done** (verified), **Planned** (designed, task ID given), **Gap** 
 ## 3. Candidate expectations
 | Expectation (PDF) | Status | Note |
 |---|---|---|
-| Understand the starter first; fallback if none | Done | No starter was supplied; recorded in `docs/02-understanding-guide.md` |
+| Understand the starter first; fallback if none | Done | No starter was supplied; recorded in `docs/archive/02-understanding-guide.md` |
 | State prerequisite and waitlist assumptions, including ineligible learner at the front | Done | design-spec section 2, items 1 to 6 |
 | Use AI, review and verify independently; be candid | Done | AI log records rejected suggestions, self-corrections (for example the test database that polluted the app database) and the TDD red step that was never shown |
 | No credentials, secrets or unnecessary sensitive data in prompts or records | Done (SUB-03 sweep, AI log Entry 24) | Tracked tree and git history contain no secrets, tokens, local paths or email addresses; `.env` is untracked. Residual item for the owner: commit author metadata (name and a personal email) in history; the submission zip is made with `git archive`, so it carries no history |

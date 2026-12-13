@@ -38,7 +38,7 @@ Out of scope: course catalog, multiple offerings or terms, payments, token issui
 | Document | Role |
 |---|---|
 | [01-problem-statement.md](01-problem-statement.md) | The assessment requirements and acceptance criteria |
-| [02-understanding-guide.md](02-understanding-guide.md) | Interpretation, policy decisions, test checklist |
+| [archive/02-understanding-guide.md](archive/02-understanding-guide.md) | Archived: early interpretation and test checklist (superseded by design-spec.md) |
 | [04-architecture-contract.md](04-architecture-contract.md) | The fixed Java contract (types, evaluation order, invariants) |
 | [design-spec.md](design-spec.md) | Proportionate design specification and test traceability |
 | `src/main/resources/openapi/openapi.yaml` | Published HTTP contract (served at `GET /v1/openapi.yaml`) |

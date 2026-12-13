@@ -6,6 +6,7 @@ One course offering: enroll, drop, FIFO waitlist promotion. Java 21, Maven, JUni
 | Need | Read |
 |---|---|
 | The original assessment | docs/01-problem-statement.md |
+| Superseded early planning (archived, do not follow) | docs/archive/ |
 | Domain policy, invariants, concurrency (fixed) | docs/design-spec.md |
 | Current system (components, flows, contracts) | docs/architecture.md |
 | Auth and RBAC design (implemented, S1-01 to S1-09) | docs/security-design.md |
