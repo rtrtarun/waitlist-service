@@ -2,6 +2,7 @@ package com.assessment.waitlist.service;
 
 import com.assessment.waitlist.api.CourseOfferingService;
 import com.assessment.waitlist.api.LearnerDirectory;
+import com.assessment.waitlist.api.StoreReadiness;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.DropStatus;
 import com.assessment.waitlist.model.EnrollResult;
@@ -27,7 +28,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * Policy: ineligible learners are rejected on enroll; at promotion time an ineligible
  * waitlisted learner is skipped but retains their position.
  */
-public class InMemoryCourseOfferingService implements CourseOfferingService {
+public class InMemoryCourseOfferingService implements CourseOfferingService, StoreReadiness {
     private static final System.Logger LOG = System.getLogger(InMemoryCourseOfferingService.class.getName());
 
     private final OfferingConfig config;
@@ -115,6 +116,12 @@ public class InMemoryCourseOfferingService implements CourseOfferingService {
         } finally {
             lock.unlock();
         }
+    }
+
+    /** State lives in this process, so the store is always ready. */
+    @Override
+    public boolean isReady() {
+        return true;
     }
 
     /** Caller must hold the lock. Promotes the earliest eligible waitlisted learner, skipping and retaining others. */

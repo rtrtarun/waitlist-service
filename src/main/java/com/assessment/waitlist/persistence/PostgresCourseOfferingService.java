@@ -1,6 +1,7 @@
 package com.assessment.waitlist.persistence;
 
 import com.assessment.waitlist.api.CourseOfferingService;
+import com.assessment.waitlist.api.StoreReadiness;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.DropStatus;
 import com.assessment.waitlist.model.EnrollResult;
@@ -12,12 +13,20 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import javax.sql.DataSource;
 
 /**
@@ -29,7 +38,11 @@ import javax.sql.DataSource;
  * Policy is identical to the in-memory service. One difference: a database error while evaluating a
  * waitlisted candidate aborts the whole drop (rolled back, seat not lost) instead of skipping the candidate.
  */
-public final class PostgresCourseOfferingService implements CourseOfferingService {
+public final class PostgresCourseOfferingService implements CourseOfferingService, StoreReadiness {
+    private static final Duration READINESS_TIMEOUT = Duration.ofSeconds(2);
+    /** Probes run here so the 2 s bound also covers waiting for a pooled connection (Hikari waits up to 10 s). */
+    private static final ExecutorService PROBES = Executors.newVirtualThreadPerTaskExecutor();
+
     private final DataSource ds;
     private final OfferingConfig config;
     private final PostgresLearnerDirectory learners;
@@ -67,6 +80,37 @@ public final class PostgresCourseOfferingService implements CourseOfferingServic
             return new OfferingSnapshot(config.offeringId(), config.capacity(), enrolled, waitlist,
                     config.capacity() - enrolled.size());
         });
+    }
+
+    /** Runs {@code SELECT 1} with a 2 s overall bound. Any failure or timeout is "not ready"; the cause is not exposed. */
+    @Override
+    public boolean isReady() {
+        return isReady(READINESS_TIMEOUT);
+    }
+
+    boolean isReady(Duration timeout) {
+        Future<Boolean> probe = PROBES.submit(this::probe);
+        try {
+            return probe.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            probe.cancel(true);
+            return false;
+        } catch (TimeoutException | ExecutionException e) {
+            probe.cancel(true);
+            return false;
+        }
+    }
+
+    private boolean probe() {
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            st.setQueryTimeout((int) READINESS_TIMEOUT.toSeconds());
+            try (ResultSet rs = st.executeQuery("SELECT 1")) {
+                return rs.next() && rs.getInt(1) == 1;
+            }
+        } catch (SQLException e) {
+            return false;
+        }
     }
 
     // ---- operations (run inside a transaction holding the offering row lock) ----

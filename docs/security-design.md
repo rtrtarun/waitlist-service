@@ -6,7 +6,7 @@ Related: [architecture.md](architecture.md) (current system), [production-archit
 
 ## 1. Goals and non-goals
 **Goals**
-1. Every request except the two public endpoints carries a verified identity.
+1. Every request except the three public endpoints carries a verified identity.
 2. Every operation is allowed or denied by one central policy: role-based grants plus one ownership rule.
 3. A learner can act only on their own registration; staff act on any; only admins manage learner records.
 4. Auth works the same way in every environment. There is no "auth off" switch.
@@ -122,13 +122,14 @@ A principal's permissions are the union over its roles. The grant table lives in
 | Method and path | Public | LEARNER | REGISTRAR | ADMIN |
 |---|---|---|---|---|
 | `GET /v1/health` | yes | yes | yes | yes |
+| `GET /v1/health/ready` | yes | yes | yes | yes |
 | `GET /v1/openapi.yaml` | yes | yes | yes | yes |
 | `GET /v1/offering` | - | 403 | yes | yes |
 | `PUT /v1/offering/enrollments/{learnerId}` | - | own id only, else 403 | yes | yes |
 | `DELETE /v1/offering/enrollments/{learnerId}` | - | own id only, else 403 | yes | yes |
 | `PUT /v1/learners/{learnerId}` | - | 403 | 403 | yes |
 
-Every route not on the public allow-list requires authentication. A new route is protected by default; making it public requires adding it to the allow-list and this table.
+Every route not on the public allow-list requires authentication. The allow-list is exactly three routes: `GET /v1/health` (liveness), `GET /v1/health/ready` (readiness, H2-02: orchestrator probes carry no token) and `GET /v1/openapi.yaml`. A new route is protected by default; making it public requires adding it to the allow-list and this table.
 
 ### 5.5 Where enforcement happens
 ```text
@@ -136,8 +137,8 @@ JDK HTTP server (before any application code)
   0. syntactically invalid request URI (e.g. malformed escape %zz) -> 400 text/html
 HTTP adapter (WaitlistHttpServer)
   1. match route            -> 404 unknown path (no auth needed to learn a path does not exist)
-  2. public allow-list?     -> serve, done. Matched on (method, path): exactly (GET, /v1/health)
-                               and (GET, /v1/openapi.yaml). Any other method on those paths is
+  2. public allow-list?     -> serve, done. Matched on (method, path): exactly (GET, /v1/health),
+                               (GET, /v1/health/ready) and (GET, /v1/openapi.yaml). Any other method on those paths is
                                treated as protected (401 without a token, 405 with one)
   3. authenticate           -> 401
   4. method allowed?        -> 405 with Allow header
@@ -163,7 +164,7 @@ Path-segment edge cases (verified against the running server on 2026-12-12; test
 | `a` | 401 | allowed | allowed |
 | `%FF` (decodes to U+FFFD) | 401 | 403 | domain result for that id (404 `LEARNER_NOT_FOUND`) |
 | `a%0Ab` (newline inside) | 401 | 403, and the denial log line must not contain a raw newline (section 8) | domain result for id `a\nb` (404) |
-| `POST /v1/health` | 401 | 405 | 405 |
+| `POST /v1/health` or `POST /v1/health/ready` | 401 | 405 | 405 |
 
 Decoding: the JDK server already rejects malformed escapes (step 0), and `URLDecoder` replaces invalid UTF-8 rather than failing, so a decode error in the adapter is not expected. If one occurs anyway, the adapter answers 400 problem+json `BAD_REQUEST` at step 1, before authentication (syntax-only, same for every caller), never a 500.
 
@@ -223,11 +224,11 @@ The OpenAPI file declares the exact media type per operation and status, and the
 - Authorization decisions are logged once, by `SecuredWaitlistService`, with protocol-neutral fields only: `subject`, `operation` (`SNAPSHOT`, `ENROLL`, `DROP`, `PUT_LEARNER`), `target` learnerId, and `outcome` (`DENIED` with the missing permission, or the resulting domain status). Denials at INFO; successful mutations at INFO; successful reads at DEBUG. HTTP method and route belong to the access log (task H2-05), not here.
 - Sanitize every caller-controlled value before logging (`target`, `subject`): replace `\r`, `\n`, `\t` and other ISO control characters with their escaped form (`\n` as the two characters backslash and n), and truncate to 128 characters with a marker. Path parameters reach the log before domain validation, so `a%0Ab` must not split a log line (CRLF log injection). One shared helper does this; it has its own unit test.
 - Startup: INFO the auth mode (JWKS or HMAC) and issuer; never the secret or full URL query strings.
-- Public endpoints leak nothing: `/v1/health` returns only the static `{"status":"UP"}` (no version, dependency or host details). Any future readiness probe returns a fixed problem body on failure, never a dependency's error text.
+- Public endpoints leak nothing: `/v1/health` returns only the static `{"status":"UP"}` and `/v1/health/ready` only `{"status":"READY"}` or, when the store does not answer within 2 seconds, a fixed 503 problem body (no version, dependency or host details). The readiness body never contains a dependency's error text.
 
 ## 9. OpenAPI changes
 - `components.securitySchemes.bearerAuth`: `type: http`, `scheme: bearer`, `bearerFormat: JWT`.
-- Top-level `security: [ { bearerAuth: [] } ]`; `security: []` on `/v1/health` and `/v1/openapi.yaml`.
+- Top-level `security: [ { bearerAuth: [] } ]`; `security: []` on `/v1/health`, `/v1/health/ready` and `/v1/openapi.yaml`.
 - `401` and `403` responses (shared `components.responses.Unauthorized` / `Forbidden`, schema `Problem`) on every protected operation.
 - A `Role` schema enum (LEARNER, REGISTRAR, ADMIN) and, per operation, a description line "Roles: ..." matching the matrix in 5.4.
 - Replace the `Error` schema with `Problem` (section 7).

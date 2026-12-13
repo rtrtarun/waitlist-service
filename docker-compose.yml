@@ -30,6 +30,12 @@ services:
       AUTH_AUDIENCE: ${AUTH_AUDIENCE:?set AUTH_AUDIENCE in .env (see .env.example)}
       AUTH_HMAC_SECRET: ${AUTH_HMAC_SECRET:?set AUTH_HMAC_SECRET in .env (see .env.example)}
       AUTH_ROLES_CLAIM: ${AUTH_ROLES_CLAIM:-roles}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/v1/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     ports:
       # Loopback only: the dev-token setup (shared HMAC secret) must not be reachable from the network.
       - "127.0.0.1:8080:8080"

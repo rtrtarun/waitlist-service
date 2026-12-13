@@ -110,7 +110,7 @@ Reasons and alternatives are in [design-spec.md](docs/design-spec.md).
 **Operate**
 - Multi-stage Docker image that runs as a non-root user.
 - Compose stack (API and PostgreSQL), plus an isolated, throwaway test database.
-- Configuration comes from environment variables only. There is a liveness endpoint, and a readiness probe is planned (H2-02).
+- Configuration comes from environment variables only. There is a liveness endpoint (`GET /v1/health`) and a public readiness probe that checks the store (`GET /v1/health/ready`, H2-02).
 
 ---
 
@@ -212,6 +212,7 @@ The API refuses to start, with a message that names the variable and never its v
 ```bash
 docker compose up -d --build
 curl localhost:8080/v1/health                    # {"status":"UP"}  (no token needed)
+curl localhost:8080/v1/health/ready               # {"status":"READY"} or 503 when the store is down  (no token needed)
 curl localhost:8080/v1/openapi.yaml              # the contract     (no token needed)
 ```
 
