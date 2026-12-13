@@ -30,7 +30,7 @@ public record LogFields(Map<String, Object> values) {
             throw new IllegalArgumentException("key/value pairs expected");
         }
         Map<String, Object> m = new LinkedHashMap<>();
-        for (int i = 0; i < keyValues.length; i += 2) {
+        for (int i = 0; i + 1 < keyValues.length; i += 2) {
             m.put((String) keyValues[i], keyValues[i + 1]);
         }
         return new LogFields(m);
