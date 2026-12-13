@@ -67,7 +67,7 @@ Risk, stated plainly: an assessor grading strictly against the scope boundaries 
 | Leave for after submission | Why |
 |---|---|
 | T-09 performance figures | No latency target in the brief |
-| H2-03 metrics and OTLP export | Useful, but not needed to judge correctness |
+| ~~H2-03 metrics and OTLP export~~ | Built anyway at the owner's request (section 7) |
 | H2-04 Flyway, H2-08 DB roles | Schema is small and stable; current migration is idempotent and locked |
 | H2-07 idempotency keys, S1-10 self-status | Wait for owner actions O5 and O2 |
 
@@ -90,6 +90,7 @@ The owner chose to submit before the whole cut line in section 5 was built. Stat
 | **T-07 end-to-end suite** | **Not built.** Covered meanwhile by in-process HTTP tests with real tokens and by the CI smoke call on the built image |
 | **T-08 coverage and mutation gates** | **Not built.** JaCoCo reports 90.8% line and 92.2% branch, but no gate enforces it and PIT was not run |
 | H2-01 paginated waitlist | Included: `GET /v1/offering/waitlist` (keyset paging) and `/summary`; the lists in `GET /v1/offering` are deprecated, not removed |
+| H2-03 OTLP telemetry | Included: logs, metrics and traces over OTLP through the OpenTelemetry Java agent and API; off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set |
 | T-10 test documentation sync | Done as part of SUB-01 for the figures that changed |
 
 None of the missing items is an assessment acceptance criterion; all are production-hardening extras the owner had added beyond the brief.

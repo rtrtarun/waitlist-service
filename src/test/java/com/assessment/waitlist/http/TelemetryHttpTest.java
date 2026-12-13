@@ -98,7 +98,7 @@ class TelemetryHttpTest {
     private HttpResponse<String> call(String token, String method, String path, int expected) throws Exception {
         HttpResponse<String> res = send(token, method, path);
         OpenApiContract.assertConforms(method, path, res.statusCode(),
-                res.headers().firstValue("Content-Type").orElse(null), res.body());
+                res.headers().firstValue("Content-Type").orElse(null), res.body(), OpenApiContract.headers(res));
         assertEquals(expected, res.statusCode(), method + " " + path + " " + res.body());
         return res;
     }
