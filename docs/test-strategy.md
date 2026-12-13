@@ -1,6 +1,6 @@
 # Test Strategy: Course Waitlist Service
 
-Status: **In progress.** Designed here and built by milestone T in `docs/implementation/README.md` (tasks T-01 to T-10): T-01 to T-05 are built; T-06 (architecture rules), T-07 (end-to-end), T-08 (gates) and T-10 (docs sync) are not. Security tests are specified in `security-design.md` section 10 and built by milestone S1; this document places them in the overall plan and does not repeat them.
+Status: **In progress.** Designed here and built by milestone T in `docs/implementation/README.md` (tasks T-01 to T-10): T-01 to T-06 are built; T-07 (end-to-end) and T-08 (gates) are not built for the submission, and T-10 (docs sync) was done as part of SUB-01 for the changed figures. Security tests are specified in `security-design.md` section 10 and built by milestone S1; this document places them in the overall plan and does not repeat them.
 
 ## 1. Goals
 - Prove every domain invariant and every PDF acceptance criterion at the cheapest level that can prove it, then prove the same journeys once more against the built Docker image.
@@ -27,7 +27,7 @@ Status: **In progress.** Designed here and built by milestone T in `docs/impleme
 | Unit | One class's rules in isolation | Plain objects | `*Test`, next to the class's package | Surefire (`mvn test`) | T-02, S1 |
 | Domain behaviour | Policy and invariants, identical on both stores | In-memory and PostgreSQL | Abstract `CourseOfferingServiceTest` + subclasses | Surefire | exists |
 | Property (model-based) | No sequence of operations breaks an invariant or diverges from the reference model | Both stores | `*Properties` in `service` | Surefire (jqwik engine) | T-03 |
-| PostgreSQL integration | Durability, migration, drift refusal, cross-instance locking, clean failure | Real PostgreSQL (`testdb`, later Testcontainers H2-06) | `persistence/*Test` | Surefire | T-04 |
+| PostgreSQL integration | Durability, migration, drift refusal, cross-instance locking, clean failure | Real PostgreSQL (`testdb`, or Testcontainers when no database URL is set, H2-06) | `persistence/*Test` | Surefire | T-04 |
 | HTTP integration | Routing, status mapping, headers, auth order, error bodies | Real `WaitlistHttpServer` in-process | `http/*Test` | Surefire | exists, S1-05, S1-07 |
 | Security | Token checks, RBAC matrix, ownership, log sanitizing | Unit and HTTP | `security/*Test`, `http/*Test` | Surefire | S1 (security-design 10) |
 | Contract | Every real response matches `openapi.yaml`; every documented response can be produced | HTTP integration and E2E responses | `http/OpenApiContract` helper, `ContractCoverageTest` | Surefire, Failsafe | T-05 |

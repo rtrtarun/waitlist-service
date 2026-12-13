@@ -73,10 +73,10 @@ Risk, stated plainly: an assessor grading strictly against the scope boundaries 
 
 ## 6. Submission tasks
 Defined in `docs/implementation/README.md` section 4, milestone SUB:
-- **SUB-01** Final verification and evidence refresh.
-- **SUB-02** AI log: add the verbatim (sanitized) prompts.
-- **SUB-03** Sensitive-data sweep.
-- **SUB-04** Tag and package.
+- **SUB-01** Final verification and evidence refresh. **Done** (2026-12-13, 464 tests).
+- **SUB-02** AI log: add the verbatim (sanitized) prompts. **Open: needs the owner's session prompts.**
+- **SUB-03** Sensitive-data sweep. **Done** (AI log Entry 24).
+- **SUB-04** Tag and package. **Pending** (after the docs and T-06 pull requests merge).
 
 ## 7. What the submission includes against the cut line (2026-12-13)
 The owner chose to submit before the whole cut line in section 5 was built. Stated plainly:

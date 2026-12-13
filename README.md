@@ -19,7 +19,10 @@ Status (2026-12-13): the **domain core, HTTP API, PostgreSQL store, Docker packa
 > 2. [CourseOfferingServiceTest](src/test/java/com/assessment/waitlist/service/CourseOfferingServiceTest.java)
 > 3. [InMemoryCourseOfferingService](src/main/java/com/assessment/waitlist/service/InMemoryCourseOfferingService.java)
 > 4. [ai-use-log.md](docs/ai-use-log.md)
-> 5. Everything else.
+> 5. [submission.md](docs/submission.md): acceptance criteria traced to tests, scope departures, and what is **not** built (section 7)
+> 6. Everything else.
+>
+> To run the tests (Docker only, no local JDK): copy `.env.example` to `.env`, set `POSTGRES_PASSWORD` and `AUTH_HMAC_SECRET` to your own values, then `docker compose --profile test run --rm tests` (464 tests expected). To run the API: `docker compose up -d --build`; the token and `curl` steps are in the quick start below.
 
 ---
 
@@ -121,7 +124,7 @@ Reasons and alternatives are in [design-spec.md](docs/design-spec.md).
 | Language | Java 21 (records, `SequencedSet`, virtual threads) |
 | HTTP | JDK `com.sun.net.httpserver` (no framework) |
 | Persistence | PostgreSQL 16, JDBC (driver 42.7.3), HikariCP 5.1.0 |
-| Security (in progress) | `nimbus-jose-jwt` 9.40 |
+| Security | `nimbus-jose-jwt` 9.40 |
 | Contract | OpenAPI 3.0.3, hand-written and contract-tested |
 | Build | Maven 3.9, shaded runnable jar |
 | Tests | JUnit 5, jqwik properties, ArchUnit rules, an OpenAPI request validator, Testcontainers, JaCoCo report; PIT and coverage gates are planned ([test strategy](docs/test-strategy.md)) |
@@ -385,7 +388,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 | Understand the domain rules and why | [Design spec](docs/design-spec.md) |
 | See how the system is built | [Architecture](docs/architecture.md) |
 | See the authentication and authorization design | [Security design](docs/security-design.md) |
-| See how it is (and will be) tested | [Test strategy](docs/test-strategy.md) |
+| See how it is tested (and what is not built) | [Test strategy](docs/test-strategy.md) |
 | See how CI checks, versions and publishes it | [CI/CD design](docs/cicd.md) |
 | See what production would still need | [Production architecture](docs/production-architecture.md) |
 | Check the build against the assessment | [Submission readiness](docs/submission.md) |
@@ -410,7 +413,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 - `GET /v1/offering` returns the full lists, unbounded, until H2-01 (not in this submission). It is staff-only.
 - A learner who becomes eligible while waitlisted is only reconsidered at the next drop (there is no eligibility-change event).
 - Promotion scans the waitlist linearly. One lock or row lock per offering serializes its operations: correct, but a hot offering is a single queue.
-- Learner ids may contain inner control characters (for example a newline). Logs will be sanitized (S1); whether ids should reject them is owner decision O6.
+- Learner ids may contain inner control characters (for example a newline). Logs are sanitized (control characters and quotes escaped); whether ids should reject them is owner decision O6.
 - A malformed URL escape such as `%zz` gets a plain-HTML 400 from the JDK server itself, before application code runs (an accepted exception; see security-design 5.5).
 - The schema is one idempotent create script; versioned migrations (Flyway) come with H2-04.
 

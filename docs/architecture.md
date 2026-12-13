@@ -305,7 +305,7 @@ Ordering columns: `queue_seq` (assigned on join, never changes: waitlist order) 
 | 4 | PostgreSQL implementation behind the same interface; abstract suite reused | Persistence and multi-node-safe concurrency with proven parity |
 | 5 | Docker image, Compose stack, isolated test database | One-command run and test |
 | 6 | Authentication and authorization (S1-01 to S1-07): `Role`, `Permission`, `Principal`, `AccessPolicy`, `JwtTokenVerifier`, `SecuredWaitlistService`, RFC 9457 errors, bearer security in the contract, `DevTokenCli`, `AUTH_*` in Compose | Every route except health and the contract needs a verified token; breaking change for clients that send none |
-| 7 | Test layers and CI (T-01 to T-05, CI): JaCoCo report, unit gaps, contract validation of every HTTP exchange, property tests on both stores, PostgreSQL integration suite; CI, release, CodeQL and Dependabot workflows | The suite grew from 46 to the figure in section 12; coverage is reported, not yet gated |
+| 7 | Test layers and CI (T-01 to T-06, CI): JaCoCo report, unit gaps, contract validation of every HTTP exchange, property tests on both stores, PostgreSQL integration suite, ArchUnit rules; CI, release, CodeQL and Dependabot workflows | The suite grew from 46 to the figure in section 12; coverage is reported, not gated |
 
 Behavioral difference between implementations: if the learner store fails while evaluating one waitlisted candidate, the in-memory service skips that candidate; the PostgreSQL service aborts the entire drop (rolled back), because a failed statement poisons the transaction. Either way no seat is lost and no partial state is written.
 
@@ -458,7 +458,7 @@ curl localhost:8080/v1/offering                                 -H "Authorizatio
 | Configuration | Environment variables only (see `WaitlistApiApplication` javadoc), validated at startup with messages that name the variable and never the value. Auth: `AUTH_ISSUER`, `AUTH_AUDIENCE` (required), exactly one of `AUTH_JWKS_URL` or `AUTH_HMAC_SECRET`, optional `AUTH_ROLES_CLAIM` (claim name or JSON Pointer, default `roles`). Compose requires the `AUTH_*` variables for every command, including the test profile |
 | Performance | Operations are O(P) typically; promotion scans the waitlist (O(W) worst case); pool size via `DB_POOL_SIZE`. A hot single offering serializes on its lock by design |
 | Packaging | Multi-stage Dockerfile, shaded jar with `ServicesResourceTransformer` (JDBC driver registration), JRE-only runtime image, `-XX:MaxRAMPercentage=75` |
-| Testing | One abstract behavioral suite x two implementations, model-based property tests (jqwik) on both stores, PostgreSQL integration tests, security unit tests, HTTP tests with real signed tokens in which every exchange is validated against `openapi.yaml`, JaCoCo report (no gate yet), containerized test profile with a throwaway database. Not built yet: ArchUnit rules (T-06), end-to-end suite (T-07), coverage and mutation gates (T-08); see [test-strategy.md](test-strategy.md). CI runs the suite on every PR ([cicd.md](cicd.md)) |
+| Testing | One abstract behavioral suite x two implementations, model-based property tests (jqwik) on both stores, PostgreSQL integration tests, security unit tests, HTTP tests with real signed tokens in which every exchange is validated against `openapi.yaml`, eleven ArchUnit rules, JaCoCo report (no gate), Testcontainers or the Compose test profile for the database. Not built: end-to-end suite (T-07), coverage and mutation gates (T-08); see [test-strategy.md](test-strategy.md). CI runs the suite on every PR ([cicd.md](cicd.md)) |
 | AI governance | Every AI-assisted step recorded in `ai-use-log.md` with accept/edit/reject and verification evidence |
 
 ## 21. Guidance Per Role
@@ -478,9 +478,10 @@ curl localhost:8080/v1/offering                                 -H "Authorizatio
 | HTTP API and contract (F8) | Done | 35 HTTP tests and 8 contract tests; every exchange validated against `openapi.yaml`; `ContractCoverageTest` produces every documented response |
 | PostgreSQL (F9) | Done | 20 shared tests plus 10 persistence tests against postgres:16 (restart, drift, migration, two-instance bursts, outage, backstop) |
 | Docker (F10) | Done | Image builds (`docker compose build api`); compose stack and containerized tests green; CI builds the image and smoke-tests it |
-| Authentication / RBAC (F12) | Done (S1-01 to S1-07) | 233 security unit tests, HTTP tests for every role, ordering and path-segment case. Open: production identity provider (O1), S1-08 review fixes tracked in implementation/README.md |
+| Authentication / RBAC (F12) | Done (S1-01 to S1-09) | 256 security unit tests, HTTP tests for every role, ordering and path-segment case. Open: production identity provider (O1). S1-08 review: no Critical findings, fixes merged |
 | Learner self-status (S1-10) | Not started | Waits for owner action O2 |
-| Architecture rules, end-to-end suite, coverage and mutation gates | Not started | T-06, T-07, T-08 (JaCoCo is a report only) |
+| Architecture rules | Done (T-06) | 11 ArchUnit rules |
+| End-to-end suite, coverage and mutation gates, paginated waitlist | Not built for submission | T-07, T-08, H2-01 (JaCoCo is a report only) |
 | Code review / simplify passes | Partly done | Reviewer agent on the careful S1 and T tasks; no `/simplify` pass yet |
 | Migration tooling, metrics, notifications | Not started | Roadmap (H2) |
 
