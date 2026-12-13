@@ -131,7 +131,7 @@ State is proportional to current learners only: two linked hash sets of ids plus
 4. **Immutable capacity:** raising capacity (which must promote several learners atomically) is not supported.
 5. **Linear promotion scan** if many head-of-queue learners are ineligible.
 6. **Directory vs service race:** a learner's eligibility can change between the directory read and the seat assignment; accepted because both happen within the same lock acquisition and eligibility is a point-in-time check.
-7. **Verification status:** the full suite of 464 tests passes in Docker (2026-12-13) (`docker compose --profile test run --rm tests`, `Failures: 0, Errors: 0, Skipped: 0`), including the shared suite against PostgreSQL. The shared domain suite described in this document is unchanged (20 tests on each store, plus 2 in-memory-specific tests) and is also run as model-based properties against a reference model. See architecture.md section 12 for the breakdown and ai-use-log Entry 2 for the original 46-test run.
+7. **Verification status:** the full suite of 623 tests passes in Docker (2026-12-13), and the end-to-end suite passes on the built image (`docker compose --profile test run --rm tests`, `Failures: 0, Errors: 0, Skipped: 0`), including the shared suite against PostgreSQL. The shared domain suite described in this document is unchanged (20 original tests on each store, plus 14 paging and summary tests on each, and 2 in-memory-specific tests) and is also run as model-based properties against a reference model. See architecture.md section 12 for the breakdown and ai-use-log Entry 2 for the original 46-test run.
 
 ## 9. Evolution to a multi-node system (informational, not implemented)
 

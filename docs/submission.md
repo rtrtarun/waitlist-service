@@ -12,7 +12,7 @@ Status key: **Done** (verified), **Planned** (designed, task ID given), **Gap** 
 | 3 | Drop opens a seat and promotes the earliest eligible learner | Done | `dropPromotesEarliestWaitlistedLearner`, `dropWithEmptyWaitlistOpensSeat` |
 | 4 | Ineligible learner not enrolled or promoted; skip/retain policy consistent | Done | Policy stated in design-spec section 2 (reject on enroll; skip-and-retain at promotion); `ineligibleLearnerAtFrontIsSkippedButRetainedThenPromotedLater`, `whenEveryWaitlistedLearnerIsIneligibleNobodyIsPromoted`, `removedLearnerOnWaitlistIsSkipped` |
 | 5 | Invalid requests and duplicate drops: clear results, no corruption | Done | `invalidIdsReturnInvalidRequestAndLeaveStateUnchanged`, `unknownAndRepeatedDropsReturnNotEnrolled`; snapshot equality before/after |
-| 6 | Tests for capacity, full, duplicates, FIFO, prerequisite failure, invalid/repeated drops; concurrency test | Done | Shared suite of 20 tests run against both stores, plus start-latch concurrency tests (20 threads for 5 seats; mixed enroll/drop), five jqwik properties per store, a PostgreSQL integration suite and 11 ArchUnit rules; 464 tests green in Docker, 0 failures, 0 skipped (2026-12-13) |
+| 6 | Tests for capacity, full, duplicates, FIFO, prerequisite failure, invalid/repeated drops; concurrency test | Done | Shared suite of 20 tests run against both stores, plus start-latch concurrency tests (20 threads for 5 seats; mixed enroll/drop), five jqwik properties per store, a PostgreSQL integration suite and 14 architecture tests; 623 tests green in Docker, 0 failures, 0 skipped, plus an end-to-end suite on the built image (2026-12-13) |
 | 7 | AI used; prompts, responses, accept/edit/reject, verification recorded | Done | `docs/ai-use-log.md` (Entries 1 to 24): each entry records the prompt as a summary, the response, accept/edit/reject and the verification. SUB-02 was closed by owner decision (2026-12-13): the prompts are summaries, not verbatim text |
 
 ## 2. Deliverables
@@ -73,7 +73,7 @@ Risk, stated plainly: an assessor grading strictly against the scope boundaries 
 
 ## 6. Submission tasks
 Defined in `docs/implementation/README.md` section 4, milestone SUB:
-- **SUB-01** Final verification and evidence refresh. **Done** (2026-12-13, 464 tests).
+- **SUB-01** Final verification and evidence refresh. **Done** (2026-12-13, 623 tests).
 - **SUB-02** AI log: add the verbatim (sanitized) prompts. **Done** (closed by owner decision, 2026-12-13): the log keeps the prompt summaries; verbatim prompts were not added.
 - **SUB-03** Sensitive-data sweep. **Done** (AI log Entry 24).
 - **SUB-04** Tag and package. **Pending** (after the docs and T-06 pull requests merge).
@@ -85,10 +85,10 @@ The owner chose to submit before the whole cut line in section 5 was built. Stat
 |---|---|
 | S1-01 to S1-09 authentication and authorization | Included |
 | T-01 to T-05 (foundations, unit gaps, property, PostgreSQL integration, contract validation) | Included |
-| T-06 ArchUnit rules | Included (11 rules) |
+| T-06 ArchUnit rules | Included (14 architecture tests with the H2-05 and H2-03 rules) |
 | H2-02 readiness probe, H2-06 Testcontainers | Included |
-| **T-07 end-to-end suite** | **Not built.** Covered meanwhile by in-process HTTP tests with real tokens and by the CI smoke call on the built image |
-| **T-08 coverage and mutation gates** | **Not built.** JaCoCo reports 90.8% line and 92.2% branch, but no gate enforces it and PIT was not run |
+| T-07 end-to-end suite | Included: `bash scripts/e2e.sh`, the built image with two API containers and a restart, passed twice in a row |
+| **T-08 coverage and mutation gates** | **Not built.** JaCoCo reports 91.9% line and 92.6% branch, but no gate enforces it and PIT was not run |
 | H2-01 paginated waitlist | Included: `GET /v1/offering/waitlist` (keyset paging) and `/summary`; the lists in `GET /v1/offering` are deprecated, not removed |
 | H2-03 OTLP telemetry | Included: logs, metrics and traces over OTLP through the OpenTelemetry Java agent and API; off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set |
 | T-10 test documentation sync | Done as part of SUB-01 for the figures that changed |

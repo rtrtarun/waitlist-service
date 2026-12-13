@@ -231,6 +231,29 @@ jobs:
         if: always()
         run: docker rm -f waitlist-ci >/dev/null 2>&1 || true
 
+  # End-to-end suite (docs/test-strategy.md 6.7): the built image, two API containers on one
+  # PostgreSQL, three phases with a restart. The script removes its own containers and fails on a
+  # skipped test or a phase that ran nothing.
+  e2e:
+    name: e2e
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      # Throwaway values generated here, masked and passed by name, never echoed (rule 5).
+      # Compose takes them from the environment, so no .env file is written.
+      - name: End-to-end suite
+        run: |
+          pw="$(openssl rand -hex 24)"
+          key="$(openssl rand -base64 48 | tr -d '\n')"
+          echo "::add-mask::${pw}"
+          echo "::add-mask::${key}"
+          export POSTGRES_PASSWORD="${pw}" AUTH_HMAC_SECRET="${key}"
+          export AUTH_ISSUER=waitlist-e2e AUTH_AUDIENCE=waitlist-api
+          bash scripts/e2e.sh
+
   # On demand only (docs/cicd.md section 3). T-08 replaces the notice with the
   # PIT run of the mutation profile.
   mutation:

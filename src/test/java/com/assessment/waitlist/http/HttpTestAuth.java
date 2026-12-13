@@ -18,8 +18,11 @@ import java.util.Base64;
 import java.util.Date;
 import java.util.List;
 
-/** Test support: real HS256 tokens and a real verifier, so HTTP tests exercise the production authentication path. */
-final class HttpTestAuth {
+/**
+ * Test support: real HS256 tokens and a real verifier, so HTTP tests exercise the production authentication path.
+ * Public only for {@link #sign}, which the end-to-end token helper reuses with the stack's shared secret (test-strategy 6.7).
+ */
+public final class HttpTestAuth {
     static final String SECRET = randomSecret(); // generated per run, never a fixed public string
 
     private static String randomSecret() {
@@ -53,7 +56,8 @@ final class HttpTestAuth {
         return token("admin-1", "ADMIN");
     }
 
-    static String sign(JWTClaimsSet claims, String secret) {
+    /** Signs {@code claims} with HS256 under {@code secret} (UTF-8 bytes); the header carries {@code alg} only. */
+    public static String sign(JWTClaimsSet claims, String secret) {
         try {
             SignedJWT jwt = new SignedJWT(new JWSHeader(JWSAlgorithm.HS256), claims);
             jwt.sign(new MACSigner(secret.getBytes(StandardCharsets.UTF_8)));

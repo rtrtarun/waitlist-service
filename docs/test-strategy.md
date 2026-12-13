@@ -1,6 +1,6 @@
 # Test Strategy: Course Waitlist Service
 
-Status: **In progress.** Designed here and built by milestone T in `docs/implementation/README.md` (tasks T-01 to T-10): T-01 to T-06 are built; T-07 (end-to-end) and T-08 (gates) are not built for the submission, and T-10 (docs sync) was done as part of SUB-01 for the changed figures. Security tests are specified in `security-design.md` section 10 and built by milestone S1; this document places them in the overall plan and does not repeat them.
+Status: **In progress.** Designed here and built by milestone T in `docs/implementation/README.md` (tasks T-01 to T-10): T-01 to T-07 are built; T-08 (gates) is not built for the submission, and T-10 (docs sync) was done as part of the final submission sync for the changed figures. Security tests are specified in `security-design.md` section 10 and built by milestone S1; this document places them in the overall plan and does not repeat them.
 
 ## 1. Goals
 - Prove every domain invariant and every PDF acceptance criterion at the cheapest level that can prove it, then prove the same journeys once more against the built Docker image.
@@ -8,18 +8,18 @@ Status: **In progress.** Designed here and built by milestone T in `docs/impleme
 - Make the suite trustworthy: no sleeps, no shared state between tests, no skipped PostgreSQL tests, and measured coverage and mutation scores.
 - Tests are an assessment deliverable ("focused automated tests"), so this milestone carries none of the scope risk of the extra layers (submission.md section 4).
 
-## 2. Current state (464 tests, `Failures: 0, Errors: 0, Skipped: 0`; real run on 2026-12-13, T-06 branch on master 6fc4f20)
+## 2. Current state (623 tests, `Failures: 0, Errors: 0, Skipped: 0`; real run on 2026-12-13, T-07 branch on master 85176ef)
 | Level | What exists | Gap |
 |---|---|---|
-| Unit | `model` records (22), `HttpStatusMapper` (12), `Json` (18), path decoding (7), `AppConfig` (16), demo CLI (1); security: `AccessPolicyTest` (10), `RoleTest` (11), `LogSanitizerTest` (13), `JwtTokenVerifierTest` (150), `DevTokenCliTest` (45), `SecuredWaitlistServiceTest` (27) | None known against 6.1 |
-| Domain behaviour | Abstract `CourseOfferingServiceTest`, 20 tests, run on both stores; +2 in-memory-specific tests (22 + 20) | Example-based; the property level below adds generated sequences |
+| Unit | `model` records (22), `HttpStatusMapper` (12), `Json` (18), path decoding (7), `AppConfig` (16), demo CLI (1); security: `AccessPolicyTest` (10), `RoleTest` (11), `LogSanitizerTest` (13), `JwtTokenVerifierTest` (150), `DevTokenCliTest` (45), `SecuredWaitlistServiceTest` (32) | None known against 6.1 |
+| Domain behaviour | Abstract `CourseOfferingServiceTest`, 20 tests, run on both stores; +14 H2-01 paging and summary tests on each store and 2 in-memory-specific tests (36 + 34) | Example-based; the property level below adds generated sequences |
 | Property | 5 jqwik properties on each store (in-memory 1,000 tries, PostgreSQL 100) against `ReferenceOffering` (T-03) | Sequential only; concurrency is covered by the shared suite, T-04 and (later) T-07 |
 | PostgreSQL integration | `PostgresPersistenceTest` (10): restart, definition drift, migration, two-instance bursts, store unavailable, key backstop (T-04) | Uses the Compose `testdb`, or Testcontainers when `TEST_DATABASE_URL` is unset (H2-06) |
-| HTTP integration | `WaitlistHttpApiTest` (36), real in-process server with real signed tokens, every exchange validated against `openapi.yaml` | End-to-end against the built image is T-07 |
+| HTTP integration | `WaitlistHttpApiTest` (47), `RequestIdAccessLogHttpTest` (13), `TelemetryHttpTest` (9), `PagingParametersTest` (33), real in-process server with real signed tokens, every exchange validated against `openapi.yaml` | End-to-end against the built image is T-07 |
 | Contract | `ContractCoverageTest` (8): spec validity, examples, negative self-test, every documented (method, path, status) produced by a scenario (T-05) | None known |
 | Architecture | `ArchitectureTest` (14 tests: the eleven T-06 rules, plus the `logging` and `observability` rules added by H2-05 and H2-03) | None known |
-| End-to-end | Manual `curl` smoke in `verify`; CI smoke on the built image | T-07: no automated black-box suite of two API instances |
-| Quality measures | JaCoCo report (line 90.8%, branch 92.2%); no gate | T-08: gates and PIT mutation |
+| End-to-end | `scripts/e2e.sh` (T-07): the built image, two API containers on one database, three phases with a restart; 13 tests; plus the CI smoke on the built image | None known |
+| Quality measures | JaCoCo report (line 91.9%, branch 92.6%); no gate | T-08: gates and PIT mutation |
 
 ## 3. Test levels
 | Level | Proves | Runs against | Naming and place | Runner | Task |

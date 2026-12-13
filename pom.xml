@@ -191,9 +191,16 @@
   </build>
 
   <profiles>
-    <!-- End-to-end tests (*E2EIT) via Failsafe; Surefire is skipped. Not part of the default build. -->
+    <!-- End-to-end tests (*E2EIT) via Failsafe; Surefire is skipped. Not part of the default build. Run through
+         scripts/e2e.sh (test-strategy 6.7), which selects one phase per run with -Dgroups=e2e|restart-seed|restart-verify. -->
     <profile>
       <id>e2e</id>
+      <properties>
+        <!-- Default phase: a bare -Pe2e run never mixes the restart seed and verify classes without the restart. -->
+        <groups>e2e</groups>
+        <!-- The e2e JVM only runs the black-box client; coverage measures the Surefire suite (test-strategy 6.8). -->
+        <jacoco.skip>true</jacoco.skip>
+      </properties>
       <build>
         <plugins>
           <plugin>
@@ -212,6 +219,8 @@
               <includes>
                 <include>**/*E2EIT.java</include>
               </includes>
+              <!-- A tag that selects nothing (a typo, a renamed class) fails the phase instead of passing empty. -->
+              <failIfNoTests>true</failIfNoTests>
             </configuration>
             <executions>
               <execution>
