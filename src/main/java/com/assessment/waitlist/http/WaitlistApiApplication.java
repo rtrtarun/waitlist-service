@@ -30,6 +30,8 @@ import java.net.InetSocketAddress;
  * </ul>
  */
 public final class WaitlistApiApplication {
+    private static final System.Logger LOG = System.getLogger(WaitlistApiApplication.class.getName());
+
     private WaitlistApiApplication() {}
 
     public static void main(String[] args) throws Exception {
@@ -45,7 +47,7 @@ public final class WaitlistApiApplication {
     private static void run() throws Exception {
         AppConfig cfg = AppConfig.fromEnv(System.getenv());
         TokenVerifier verifier = JwtTokenVerifier.fromConfig(System.getenv()); // fail fast, before the DB
-        System.out.println("Auth: " + verifier); // mode and issuer only
+        LOG.log(System.Logger.Level.INFO, "Auth: {0}", verifier); // mode and issuer only, never a secret
         InetAddress address = cfg.bindAddress();
         OfferingConfig config = cfg.offering();
 
@@ -61,14 +63,14 @@ public final class WaitlistApiApplication {
             var pgService = new PostgresCourseOfferingService(pool, config, pgRegistry);
             service = pgService;
             readiness = pgService;
-            System.out.println("Store: PostgreSQL");
+            LOG.log(System.Logger.Level.INFO, "Store: PostgreSQL");
         } else {
             var memRegistry = new InMemoryLearnerDirectory();
             registry = memRegistry;
             var memService = new InMemoryCourseOfferingService(config, memRegistry);
             service = memService;
             readiness = memService;
-            System.out.println("Store: in-memory (set DATABASE_URL to use PostgreSQL)");
+            LOG.log(System.Logger.Level.INFO, "Store: in-memory (set DATABASE_URL to use PostgreSQL)");
         }
 
         var secured = new SecuredWaitlistService(service, registry);
@@ -81,7 +83,7 @@ public final class WaitlistApiApplication {
             }
         }));
         server.start();
-        System.out.println("Waitlist API listening on http://" + address.getHostAddress() + ":" + server.port()
-                + "  (contract: /v1/openapi.yaml)");
+        LOG.log(System.Logger.Level.INFO, "Waitlist API listening on http://{0}:{1}  (contract: /v1/openapi.yaml)",
+                address.getHostAddress(), server.port());
     }
 }
