@@ -32,7 +32,7 @@ Status key: **Done** (verified), **Planned** (designed, task ID given), **Gap** 
 | Use AI, review and verify independently; be candid | Done | AI log records rejected suggestions, self-corrections (for example the test database that polluted the app database) and the TDD red step that was never shown |
 | No credentials, secrets or unnecessary sensitive data in prompts or records | Done (SUB-03 sweep, AI log Entry 24) | Tracked tree and git history contain no secrets, tokens, local paths or email addresses; `.env` is untracked. Residual item for the owner: commit author metadata (name and a personal email) in history; the submission zip is made with `git archive`, so it carries no history |
 | Prioritise correct capacity and queue behaviour, focused tests, evidence of review | Done | Domain core and its shared suite are frozen; every later layer wraps it (implementation rule 1) |
-| Submit implementation and all deliverables together | Planned | SUB-04 (tag and zip) |
+| Submit implementation and all deliverables together | Done | SUB-04: release v0.3.0, tag `submission-v1`, `course-waitlist-submission.zip` (tracked files only) |
 | AI-Assisted scorecard `Course-Registration-Rubric-Score.md` | Gap (external) | Referenced by the PDF but never supplied. Ask the assessor for it; self-score against it if received |
 
 ## 4. Scope boundaries: where this build goes beyond the brief
@@ -76,7 +76,7 @@ Defined in `docs/implementation/README.md` section 4, milestone SUB:
 - **SUB-01** Final verification and evidence refresh. **Done** (2026-12-13, 623 tests).
 - **SUB-02** AI log: add the verbatim (sanitized) prompts. **Done** (closed by owner decision, 2026-12-13): the log keeps the prompt summaries; verbatim prompts were not added.
 - **SUB-03** Sensitive-data sweep. **Done** (AI log Entry 24).
-- **SUB-04** Tag and package. **Pending** (after the docs and T-06 pull requests merge).
+- **SUB-04** Tag and package. **Done** (2026-12-13): release v0.3.0 published; tag `submission-v1` on the commit that carries this line; the zip is made with `git archive` and was unpacked and tested (see AI log Entry 29).
 
 ## 7. What the submission includes against the cut line (2026-12-13)
 The owner chose to submit before the whole cut line in section 5 was built. Stated plainly:

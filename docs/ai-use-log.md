@@ -202,3 +202,10 @@ Not yet performed; to run after tests are green: `/code-review high`, `/simplify
 - **Decision:** Accepted. Docs were synced once, from one real run, instead of per pull request (counts, rule counts, test table, not-built lists).
 - **Files:** `docker-compose.yml`, `scripts/e2e.sh`, `.gitattributes`, `pom.xml` (e2e profile), `.github/workflows/ci.yml`, `.claude/skills/verify/SKILL.md`, `.env.example`, `src/test/.../e2e/*`, `OpenApiContract`, `HttpTestAuth`, docs.
 - **Verification (executed):** `docker compose --profile test run --rm tests`: `Tests run: 623, Failures: 0, Errors: 0, Skipped: 0`, `BUILD SUCCESS` (per class counts in README Testing); JaCoCo line 91.9% (1,408/1,532), branch 92.6% (749/809), report only. `bash scripts/e2e.sh`: phase 1 `Tests run: 11`, phase 2 `Tests run: 1`, phase 3 `Tests run: 1`, all `Failures: 0, Errors: 0, Skipped: 0`, `e2e: PASSED (all three phases)`; no e2e container, volume or network left behind.
+
+## Entry 29: Release 0.3.0 and SUB-04 packaging
+- **Prompt (summary):** The owner asked to do the final version bump and complete the remaining steps, after approving the merges of the open pull requests.
+- **AI response summary:** Merged H2-03 and T-07 after their checks passed, bumped `VERSION` and `pom.xml` to 0.3.0 with release notes, merged the release pull request and watched the pipeline: gate (test, image, e2e), publish, Trivy scan, verify-published and the GitHub Release all succeeded. Then updated the submission docs, tagged `submission-v1` and built the zip with `git archive`.
+- **Decision:** Accepted. The version bump was authorised by the owner; tags for released versions stay immutable.
+- **Files:** `VERSION`, `pom.xml`, `docs/releases/0.3.0.md`, `docs/submission.md`, `docs/implementation/README.md`, `docs/ai-use-log.md`.
+- **Verification (executed):** release run: version, gate (test, image, e2e), publish, scan, verify-published and release all `success`. The zip result is recorded in the pull request that merged this entry and in the final report.
