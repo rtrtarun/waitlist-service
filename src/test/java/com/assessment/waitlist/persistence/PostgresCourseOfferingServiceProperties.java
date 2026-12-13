@@ -19,8 +19,8 @@ import net.jqwik.api.lifecycle.SkipExecutionHook;
 
 /**
  * The shared properties against PostgreSQL: 100 tries each (test-strategy 6.2). Like
- * {@link PostgresCourseOfferingServiceTest}, enabled only when TEST_DATABASE_URL is set (for example via
- * {@code docker compose --profile test run --rm tests}). Truncates every table before each try: point it at a
+ * {@link PostgresCourseOfferingServiceTest}, enabled only when a test database is available:
+ * TEST_DATABASE_URL (for example via {@code docker compose --profile test run --rm tests}) or Testcontainers. Truncates every table before each try: point it at a
  * scratch database.
  *
  * <p>Shrinking is OFF here. In jqwik 1.10.2 the default BOUNDED shrinking (PropertyShrinker.withTimeout) runs in a
@@ -37,7 +37,7 @@ class PostgresCourseOfferingServiceProperties extends CourseOfferingServicePrope
 
     @BeforeContainer
     static void openPool() {
-        ds = Database.createPool(System.getenv("TEST_DATABASE_URL"),
+        ds = Database.createPool(TestDatabaseEnv.url(),
                 TestDatabaseEnv.user(), TestDatabaseEnv.password(), 10);
         Database.migrate(ds);
     }
@@ -68,14 +68,11 @@ class PostgresCourseOfferingServiceProperties extends CourseOfferingServicePrope
         return new PostgresCourseOfferingService(ds, config, (PostgresLearnerDirectory) registry);
     }
 
-    /** jqwik's counterpart of {@code @EnabledIfEnvironmentVariable(named = "TEST_DATABASE_URL", matches = ".+")}. */
+    /** jqwik's counterpart of {@link TestDatabaseEnv.Condition}: skipped, with the reason, without a database. */
     public static class RequiresTestDatabase implements SkipExecutionHook {
         @Override
         public SkipResult shouldBeSkipped(LifecycleContext context) {
-            String url = System.getenv("TEST_DATABASE_URL");
-            return url == null || url.isEmpty()
-                    ? SkipResult.skip("TEST_DATABASE_URL is not set")
-                    : SkipResult.doNotSkip();
+            return TestDatabaseEnv.skipReason().map(SkipResult::skip).orElseGet(SkipResult::doNotSkip);
         }
     }
 }
