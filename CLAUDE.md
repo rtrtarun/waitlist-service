@@ -8,7 +8,7 @@ One course offering: enroll, drop, FIFO waitlist promotion. Java 21, Maven, JUni
 | The original assessment | docs/01-problem-statement.md |
 | Domain policy, invariants, concurrency (fixed) | docs/design-spec.md |
 | Current system (components, flows, contracts) | docs/architecture.md |
-| Auth and RBAC design (to implement) | docs/security-design.md |
+| Auth and RBAC design (implemented, S1-01 to S1-09) | docs/security-design.md |
 | Production target and gaps | docs/production-architecture.md |
 | Test levels, conventions, commands, gates | docs/test-strategy.md |
 | Assessment compliance, scope departures, submission cut line | docs/submission.md |
@@ -24,7 +24,7 @@ One course offering: enroll, drop, FIFO waitlist promotion. Java 21, Maven, JUni
 ## Non-negotiables (summary of section 6)
 - Domain policy: prerequisites = all required courses completed, evaluated live; ineligible learners are rejected on enroll and skipped-but-retained at promotion; waitlist drop never promotes; failed operations change nothing.
 - Invariants: enrolled <= capacity; one registration per learner; FIFO; drop + promote atomic (in-memory lock / PostgreSQL row lock).
-- Security (once S1 lands): identity from the token `sub` only; authorization only in `AccessPolicy` via `SecuredWaitlistService`; default deny.
+- Security (implemented in S1): identity from the token `sub` only; authorization only in `AccessPolicy` via `SecuredWaitlistService`; default deny.
 - No secrets, tokens or personal data in code, logs, prompts or the AI log.
 
 ## Commands (no local JDK; everything in Docker)

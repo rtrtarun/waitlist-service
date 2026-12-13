@@ -1,6 +1,6 @@
 # Test Strategy: Course Waitlist Service
 
-Status: **In progress.** Designed here and built by milestone T in `docs/implementation/README.md` (tasks T-01 to T-10): T-01 to T-05 are built; T-06 (architecture rules), T-07 (end-to-end), T-08 (gates) and T-10 (docs sync) are not. Security tests are specified in `security-design.md` section 10 and built by milestone S1; this document places them in the overall plan and does not repeat them.
+Status: **In progress.** Designed here and built by milestone T in `docs/implementation/README.md` (tasks T-01 to T-10): T-01 to T-06 are built; T-07 (end-to-end) and T-08 (gates) are not built for the submission, and T-10 (docs sync) was done as part of SUB-01 for the changed figures. Security tests are specified in `security-design.md` section 10 and built by milestone S1; this document places them in the overall plan and does not repeat them.
 
 ## 1. Goals
 - Prove every domain invariant and every PDF acceptance criterion at the cheapest level that can prove it, then prove the same journeys once more against the built Docker image.
@@ -8,18 +8,18 @@ Status: **In progress.** Designed here and built by milestone T in `docs/impleme
 - Make the suite trustworthy: no sleeps, no shared state between tests, no skipped PostgreSQL tests, and measured coverage and mutation scores.
 - Tests are an assessment deliverable ("focused automated tests"), so this milestone carries none of the scope risk of the extra layers (submission.md section 4).
 
-## 2. Current state (411 tests, `Failures: 0, Errors: 0, Skipped: 0`; real run on master at the S1-09 docs sync)
+## 2. Current state (464 tests, `Failures: 0, Errors: 0, Skipped: 0`; real run on 2026-12-13, T-06 branch on master 6fc4f20)
 | Level | What exists | Gap |
 |---|---|---|
-| Unit | `model` records (22), `HttpStatusMapper` (12), `Json` (18), path decoding (5), `AppConfig` (16), demo CLI (1); security: `AccessPolicyTest` (10), `RoleTest` (11), `LogSanitizerTest` (13), `JwtTokenVerifierTest` (133), `DevTokenCliTest` (39), `SecuredWaitlistServiceTest` (27) | None known against 6.1 |
-| Domain behaviour | Abstract `CourseOfferingServiceTest`, 20 tests, run on both stores; +1 in-memory directory-failure test (21 + 20) | Example-based; the property level below adds generated sequences |
+| Unit | `model` records (22), `HttpStatusMapper` (12), `Json` (18), path decoding (7), `AppConfig` (16), demo CLI (1); security: `AccessPolicyTest` (10), `RoleTest` (11), `LogSanitizerTest` (13), `JwtTokenVerifierTest` (150), `DevTokenCliTest` (45), `SecuredWaitlistServiceTest` (27) | None known against 6.1 |
+| Domain behaviour | Abstract `CourseOfferingServiceTest`, 20 tests, run on both stores; +2 in-memory-specific tests (22 + 20) | Example-based; the property level below adds generated sequences |
 | Property | 5 jqwik properties on each store (in-memory 1,000 tries, PostgreSQL 100) against `ReferenceOffering` (T-03) | Sequential only; concurrency is covered by the shared suite, T-04 and (later) T-07 |
-| PostgreSQL integration | `PostgresPersistenceTest` (10): restart, definition drift, migration, two-instance bursts, store unavailable, key backstop (T-04) | Uses the Compose `testdb`; Testcontainers is H2-06 |
-| HTTP integration | `WaitlistHttpApiTest` (35), real in-process server with real signed tokens, every exchange validated against `openapi.yaml` | End-to-end against the built image is T-07 |
+| PostgreSQL integration | `PostgresPersistenceTest` (10): restart, definition drift, migration, two-instance bursts, store unavailable, key backstop (T-04) | Uses the Compose `testdb`, or Testcontainers when `TEST_DATABASE_URL` is unset (H2-06) |
+| HTTP integration | `WaitlistHttpApiTest` (36), real in-process server with real signed tokens, every exchange validated against `openapi.yaml` | End-to-end against the built image is T-07 |
 | Contract | `ContractCoverageTest` (8): spec validity, examples, negative self-test, every documented (method, path, status) produced by a scenario (T-05) | None known |
-| Architecture | None | T-06: layering and rule 2 are enforced by review only |
+| Architecture | `ArchitectureTest` (11 ArchUnit rules, T-06) | None known |
 | End-to-end | Manual `curl` smoke in `verify`; CI smoke on the built image | T-07: no automated black-box suite of two API instances |
-| Quality measures | JaCoCo report (line 91.6%, branch 91.5%); no gate | T-08: gates and PIT mutation |
+| Quality measures | JaCoCo report (line 90.8%, branch 92.2%); no gate | T-08: gates and PIT mutation |
 
 ## 3. Test levels
 | Level | Proves | Runs against | Naming and place | Runner | Task |
@@ -27,7 +27,7 @@ Status: **In progress.** Designed here and built by milestone T in `docs/impleme
 | Unit | One class's rules in isolation | Plain objects | `*Test`, next to the class's package | Surefire (`mvn test`) | T-02, S1 |
 | Domain behaviour | Policy and invariants, identical on both stores | In-memory and PostgreSQL | Abstract `CourseOfferingServiceTest` + subclasses | Surefire | exists |
 | Property (model-based) | No sequence of operations breaks an invariant or diverges from the reference model | Both stores | `*Properties` in `service` | Surefire (jqwik engine) | T-03 |
-| PostgreSQL integration | Durability, migration, drift refusal, cross-instance locking, clean failure | Real PostgreSQL (`testdb`, later Testcontainers H2-06) | `persistence/*Test` | Surefire | T-04 |
+| PostgreSQL integration | Durability, migration, drift refusal, cross-instance locking, clean failure | Real PostgreSQL (`testdb`, or Testcontainers when no database URL is set, H2-06) | `persistence/*Test` | Surefire | T-04 |
 | HTTP integration | Routing, status mapping, headers, auth order, error bodies | Real `WaitlistHttpServer` in-process | `http/*Test` | Surefire | exists, S1-05, S1-07 |
 | Security | Token checks, RBAC matrix, ownership, log sanitizing | Unit and HTTP | `security/*Test`, `http/*Test` | Surefire | S1 (security-design 10) |
 | Contract | Every real response matches `openapi.yaml`; every documented response can be produced | HTTP integration and E2E responses | `http/OpenApiContract` helper, `ContractCoverageTest` | Surefire, Failsafe | T-05 |

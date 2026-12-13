@@ -1,6 +1,6 @@
 # Security Design: Authentication and Authorization (RBAC + ownership)
 
-Status: **implemented** (S1-01 to S1-07, with the S1-08 review fixes tracked in [implementation/README.md](implementation/README.md); S1-10, the learner self-status endpoint in section 13, waits for owner action O2 and is not built). This document is the specification those tasks implemented; when code and this document disagree, the implementer stops and reports. Where the implementation chose a detail the design leaves open, it is recorded in README section 8 (for example the JWKS refresh-limit semantics, the `invalid_token` challenge for several `Authorization` headers or an empty bearer token, and the decision-log line format).
+Status: **implemented** (S1-01 to S1-09, with the S1-08 review fixes merged, see [implementation/README.md](implementation/README.md); S1-10, the learner self-status endpoint in section 13, waits for owner action O2 and is not built). This document is the specification those tasks implemented; when code and this document disagree, the implementer stops and reports. Where the implementation chose a detail the design leaves open, it is recorded in README section 8 (for example the JWKS refresh-limit semantics, the `invalid_token` challenge for several `Authorization` headers or an empty bearer token, and the decision-log line format).
 
 Related: [architecture.md](architecture.md) (current system), [production-architecture.md](production-architecture.md) (target checklist), `src/main/resources/openapi/openapi.yaml` (HTTP contract).
 
