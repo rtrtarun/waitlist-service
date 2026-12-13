@@ -382,6 +382,8 @@ class WaitlistHttpApiTest {
     void publicEndpointsNeedNoTokenAndIgnoreABadOne() throws Exception {
         assertEquals(200, conforming(null, "GET", "/v1/health").statusCode());
         assertEquals(200, conforming(null, "GET", "/v1/openapi.yaml").statusCode());
+        assertEquals(200, conforming(null, "GET", "/v1/health/ready").statusCode());
+        assertEquals(200, conforming("not-a-token", "GET", "/v1/health/ready").statusCode());
         assertEquals(200, conforming("not-a-token", "GET", "/v1/health").statusCode());
         assertEquals(200, conforming("not-a-token", "GET", "/v1/openapi.yaml").statusCode());
         HttpResponse<String> health = conforming(null, "GET", "/v1/health");
@@ -390,7 +392,7 @@ class WaitlistHttpApiTest {
 
     @Test
     void otherMethodsOnPublicPathsAreProtected() throws Exception {
-        for (String path : new String[] {"/v1/health", "/v1/openapi.yaml"}) {
+        for (String path : new String[] {"/v1/health", "/v1/health/ready", "/v1/openapi.yaml"}) {
             HttpResponse<String> none = sendAs(null, "POST", path);
             OpenApiContract.assertUndocumented("validation.request.operation.notAllowed", "POST", path,
                     none.statusCode(), contentType(none), none.body());
@@ -610,7 +612,7 @@ class WaitlistHttpApiTest {
 
     // ---- Contract: security declarations, roles, 401 and 403 (security-design 9) ----
 
-    private static final Set<String> PUBLIC_OPERATIONS = Set.of("GET /v1/health", "GET /v1/openapi.yaml");
+    private static final Set<String> PUBLIC_OPERATIONS = Set.of("GET /v1/health", "GET /v1/health/ready", "GET /v1/openapi.yaml");
 
     private static java.util.Map<String, io.swagger.v3.oas.models.Operation> specOperations() {
         var api = OpenApiContract.parse(OpenApiContract.specText()).getOpenAPI();

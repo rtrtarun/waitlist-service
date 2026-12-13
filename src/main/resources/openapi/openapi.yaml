@@ -16,7 +16,7 @@ info:
     application/problem+json with the Problem schema. A malformed request URI (for example a bad
     percent-escape) can receive a plain-HTML 400 from the server itself, before the application runs.
 
-    Authentication: every operation except GET /v1/health and GET /v1/openapi.yaml requires an
+    Authentication: every operation except GET /v1/health, GET /v1/health/ready and GET /v1/openapi.yaml requires an
     `Authorization: Bearer <token>` header; without a valid token the response is 401 with a
     WWW-Authenticate header, and an authenticated caller who lacks permission gets 403. Roles come from
     the token (LEARNER, REGISTRAR, ADMIN; see the Role schema) and each operation lists the roles allowed
@@ -25,7 +25,7 @@ info:
 
     Breaking change: earlier releases of this API required no authentication. Existing callers that send
     no bearer token now receive 401 and must obtain a token before calling any operation except
-    GET /v1/health and GET /v1/openapi.yaml.
+    GET /v1/health, GET /v1/health/ready and GET /v1/openapi.yaml.
 servers:
   - url: http://localhost:8080
 security:
@@ -190,6 +190,31 @@ paths:
                   status:
                     type: string
                     enum: [UP]
+  /v1/health/ready:
+    get:
+      tags: [Ops]
+      operationId: ready
+      summary: Readiness probe
+      description: >
+        Public: no token required, so orchestrator probes can call it. Runs a trivial query against the store
+        (PostgreSQL: SELECT 1, bounded to 2 seconds in total, including the wait for a pooled connection).
+        200 when it answers, otherwise 503 with fixed text; the database error is never returned. Liveness
+        (GET /v1/health) does not depend on the store.
+      security: []
+      responses:
+        '200':
+          description: The store answered in time
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [READY]
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /v1/openapi.yaml:
     get:
       tags: [Ops]
@@ -238,6 +263,12 @@ components:
             $ref: '#/components/schemas/Problem'
     BadRequest:
       description: Invalid input (problem details, code BAD_REQUEST)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ServiceUnavailable:
+      description: The store did not answer within 2 seconds (problem details, code SERVICE_UNAVAILABLE; fixed detail text, never the store's error)
       content:
         application/problem+json:
           schema:

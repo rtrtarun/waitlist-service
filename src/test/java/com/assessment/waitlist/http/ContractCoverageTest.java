@@ -125,8 +125,9 @@ class ContractCoverageTest {
         }
     }
 
-    private static Fixture start(CourseOfferingService service, LearnerRegistry directory) throws Exception {
-        var server = new WaitlistHttpServer(HttpTestAuth.verifier(), HttpTestAuth.secured(service, directory), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+    private static Fixture start(CourseOfferingService service, LearnerRegistry directory, boolean storeReady) throws Exception {
+        var server = new WaitlistHttpServer(HttpTestAuth.verifier(), HttpTestAuth.secured(service, directory),
+                () -> storeReady, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
         server.start();
         return new Fixture(server, HttpClient.newHttpClient(), "http://127.0.0.1:" + server.port());
     }
@@ -146,7 +147,7 @@ class ContractCoverageTest {
             service = throwing(CourseOfferingService.class);
             registry = throwing(LearnerRegistry.class);
         }
-        Fixture f = start(service, registry);
+        Fixture f = start(service, registry, !failing); // the failing fixture is also a store that is not ready
         try {
             scenario.run(f);
         } finally {
@@ -171,6 +172,7 @@ class ContractCoverageTest {
         Map<String, Scenario> m = new TreeMap<>();
         m.put("GET /v1/health 200", f -> f.expect(200, "GET", "/v1/health"));
         m.put("GET /v1/openapi.yaml 200", f -> f.expect(200, "GET", "/v1/openapi.yaml"));
+        m.put("GET /v1/health/ready 200", f -> f.expect(200, "GET", "/v1/health/ready"));
         m.put("GET /v1/offering 200", f -> f.expect(200, "GET", "/v1/offering"));
         for (String[] r : new String[][] {{"GET", "/v1/offering"}, {"PUT", "/v1/offering/enrollments/s1"},
                 {"DELETE", "/v1/offering/enrollments/s1"}, {"PUT", "/v1/learners/a"}}) {
@@ -221,6 +223,7 @@ class ContractCoverageTest {
         m.put("DELETE " + ENROLL + " 500", f -> f.expect(500, "DELETE", "/v1/offering/enrollments/s1"));
         m.put("PUT /v1/learners/{learnerId} 500", f -> f.expect(500, "PUT", "/v1/learners/a"));
         m.put("GET /v1/offering 500", f -> f.expect(500, "GET", "/v1/offering"));
+        m.put("GET /v1/health/ready 503", f -> f.expect(503, "GET", "/v1/health/ready"));
         return m;
     }
 

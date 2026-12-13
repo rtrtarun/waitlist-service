@@ -205,7 +205,7 @@ sequenceDiagram
   A-->>H: result
   H-->>C: 201 / 202 / 409 / 422 / 404 / 400 + JSON body
 ```
-Check order in the adapter (security-design 5.5): unknown path 404, then the public allow-list (`GET /v1/health`, `GET /v1/openapi.yaml`), then authentication 401, then method 405, then one `SecuredWaitlistService` call (403 on denial). Token verification, including any JWKS fetch, runs before the domain call, so it never happens inside the in-memory lock or the PostgreSQL transaction.
+Check order in the adapter (security-design 5.5): unknown path 404, then the public allow-list (`GET /v1/health`, `GET /v1/health/ready`, `GET /v1/openapi.yaml`), then authentication 401, then method 405, then one `SecuredWaitlistService` call (403 on denial). Token verification, including any JWKS fetch, runs before the domain call, so it never happens inside the in-memory lock or the PostgreSQL transaction.
 ### 10.2 Drop with atomic promotion (`DELETE /v1/offering/enrollments/{learnerId}`)
 ```mermaid
 sequenceDiagram
@@ -281,7 +281,7 @@ Ordering columns: `queue_seq` (assigned on join, never changes: waitlist order) 
 
 - JaCoCo report only, no gate until T-08: line 91.6% (926 of 1,011), branch 91.5% (462 of 505) in the same run.
 - The earlier figure of 46 tests was the domain, HTTP and PostgreSQL core; the shared domain suite is unchanged and still passes on both stores. The core was also smoke-tested by hand (including state surviving an API container restart); the authenticated smoke sequence is in the root README.
-- Not yet done: `/code-review` and `/simplify` passes beyond the S1-08 security review, a database-aware readiness check (H2-02), architecture rules (T-06), end-to-end suite (T-07), coverage and mutation gates (T-08).
+- Not yet done: `/code-review` and `/simplify` passes beyond the S1-08 security review, architecture rules (T-06), end-to-end suite (T-07), coverage and mutation gates (T-08).
 
 ## 13. Forward Roadmap
 | Priority | Item | Why |
@@ -420,7 +420,7 @@ Every transition that is not a success leaves state unchanged (failure atomicity
 Deliberately not used: strategy/policy engine, observer/event bus, singleton, ORM, dependency-injection framework.
 
 ## 19. Key API Endpoints
-Every route except the two public ones needs `Authorization: Bearer <token>`. Roles come from the verified token; a principal's permissions are the union over its roles (security-design 5.2, 5.4).
+Every route except the three public ones needs `Authorization: Bearer <token>`. Roles come from the verified token; a principal's permissions are the union over its roles (security-design 5.2, 5.4).
 
 | Method and path | Purpose | Who may call | Success | Key errors |
 |---|---|---|---|---|
@@ -429,6 +429,7 @@ Every route except the two public ones needs `Authorization: Bearer <token>`. Ro
 | `GET /v1/offering` | Snapshot (lists other learners' ids) | REGISTRAR, ADMIN | 200 | 401, 403 |
 | `PUT /v1/learners/{learnerId}?completedCourses=A,B` | Register/replace a learner (setup/test support) | ADMIN | 200 | 400, 401, 403 |
 | `GET /v1/health` | Liveness (static `{"status":"UP"}`) | public | 200 | |
+| `GET /v1/health/ready` | Readiness: 200 `{"status":"READY"}` when the store answers `SELECT 1` within 2 s, else 503 problem+json with fixed text | public | 200, 503 | |
 | `GET /v1/openapi.yaml` | Published contract | public | 200 | |
 
 A learner acting on another learner's id gets 403 (ownership is an exact, case-sensitive comparison of the decoded path segment with the token `sub`). Domain outcomes keep their codes for authorized callers: an admin sending a blank or padded id gets the domain 400 `INVALID_REQUEST`, a learner gets 403 first. Unknown paths are 404 for everyone; `POST` to a protected path is 401 without a token and 405 with one.

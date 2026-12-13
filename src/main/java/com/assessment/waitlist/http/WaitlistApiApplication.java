@@ -2,6 +2,7 @@ package com.assessment.waitlist.http;
 
 import com.assessment.waitlist.api.CourseOfferingService;
 import com.assessment.waitlist.api.LearnerRegistry;
+import com.assessment.waitlist.api.StoreReadiness;
 import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.persistence.Database;
 import com.assessment.waitlist.persistence.PostgresCourseOfferingService;
@@ -50,23 +51,28 @@ public final class WaitlistApiApplication {
 
         LearnerRegistry registry;
         CourseOfferingService service;
+        StoreReadiness readiness;
         HikariDataSource pool = null;
         if (cfg.databaseUrl().isPresent()) {
             pool = Database.createPool(cfg.databaseUrl().get(), cfg.dbUser(), cfg.dbPassword(), cfg.dbPoolSize());
             Database.migrate(pool);
             var pgRegistry = new PostgresLearnerDirectory(pool);
             registry = pgRegistry;
-            service = new PostgresCourseOfferingService(pool, config, pgRegistry);
+            var pgService = new PostgresCourseOfferingService(pool, config, pgRegistry);
+            service = pgService;
+            readiness = pgService;
             System.out.println("Store: PostgreSQL");
         } else {
             var memRegistry = new InMemoryLearnerDirectory();
             registry = memRegistry;
-            service = new InMemoryCourseOfferingService(config, memRegistry);
+            var memService = new InMemoryCourseOfferingService(config, memRegistry);
+            service = memService;
+            readiness = memService;
             System.out.println("Store: in-memory (set DATABASE_URL to use PostgreSQL)");
         }
 
         var secured = new SecuredWaitlistService(service, registry);
-        var server = new WaitlistHttpServer(verifier, secured, new InetSocketAddress(address, cfg.port()));
+        var server = new WaitlistHttpServer(verifier, secured, readiness, new InetSocketAddress(address, cfg.port()));
         final HikariDataSource poolToClose = pool;
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             server.stop();

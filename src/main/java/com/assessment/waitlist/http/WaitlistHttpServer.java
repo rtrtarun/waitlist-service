@@ -1,5 +1,6 @@
 package com.assessment.waitlist.http;
 
+import com.assessment.waitlist.api.StoreReadiness;
 import com.assessment.waitlist.security.AccessDeniedException;
 import com.assessment.waitlist.security.AuthenticationException;
 import com.assessment.waitlist.security.LogSanitizer;
@@ -39,10 +40,19 @@ public final class WaitlistHttpServer {
     private final HttpServer server;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
+    private final StoreReadiness readiness;
+
+    /** A store that is always ready (state in this process, or a test that does not exercise readiness). */
     public WaitlistHttpServer(TokenVerifier verifier, SecuredWaitlistService secured,
+                              InetSocketAddress address) throws IOException {
+        this(verifier, secured, () -> true, address);
+    }
+
+    public WaitlistHttpServer(TokenVerifier verifier, SecuredWaitlistService secured, StoreReadiness readiness,
                               InetSocketAddress address) throws IOException {
         this.verifier = Objects.requireNonNull(verifier);
         this.secured = Objects.requireNonNull(secured);
+        this.readiness = Objects.requireNonNull(readiness);
         this.server = HttpServer.create(address, 0);
         this.server.createContext("/", this::handle);
         this.server.setExecutor(executor);
@@ -84,7 +94,7 @@ public final class WaitlistHttpServer {
         problem(ex, 500, "Internal Server Error", "INTERNAL_ERROR", "Unexpected server error.");
     }
 
-    private enum Route { HEALTH, CONTRACT, OFFERING, ENROLLMENT, LEARNER }
+    private enum Route { HEALTH, READY, CONTRACT, OFFERING, ENROLLMENT, LEARNER }
 
     /** Security-design 5.5: steps 1 (route, 404), 2 (public allow-list), 3 (authenticate), 4 (method, 405), 5 (one call). */
     private void route(HttpExchange ex) throws IOException {
@@ -96,6 +106,9 @@ public final class WaitlistHttpServer {
             String resource = seg[2];
             if (seg.length == 3 && resource.equals("health")) {
                 route = Route.HEALTH;
+                allowed = "GET";
+            } else if (seg.length == 4 && resource.equals("health") && seg[3].equals("ready")) {
+                route = Route.READY;
                 allowed = "GET";
             } else if (seg.length == 3 && resource.equals("openapi.yaml")) {
                 route = Route.CONTRACT;
@@ -125,9 +138,14 @@ public final class WaitlistHttpServer {
                 return;
             }
         }
-        // Step 2: the public allow-list is exactly (GET, /v1/health) and (GET, /v1/openapi.yaml).
+        // Step 2: the public allow-list is exactly (GET, /v1/health), (GET, /v1/health/ready) and
+        // (GET, /v1/openapi.yaml) (security-design 5.4, 5.5). Any other method on these paths stays protected.
         if (method.equals("GET") && route == Route.HEALTH) {
             send(ex, 200, "{\"status\":\"UP\"}");
+            return;
+        }
+        if (method.equals("GET") && route == Route.READY) { // orchestrator probes carry no token
+            sendReadiness(ex);
             return;
         }
         if (method.equals("GET") && route == Route.CONTRACT) {
@@ -254,6 +272,21 @@ public final class WaitlistHttpServer {
         problem(ex, 404, "Not Found", "NOT_FOUND", "No such resource.");
     }
 
+    /** 200 when the store answers its trivial query in time, else 503 with fixed text (never the store's own error). */
+    private void sendReadiness(HttpExchange ex) throws IOException {
+        boolean ready;
+        try {
+            ready = readiness.isReady();
+        } catch (RuntimeException e) {
+            ready = false; // the check must not throw; if it does, the store is not ready and nothing is leaked
+        }
+        if (ready) {
+            send(ex, 200, "{\"status\":\"READY\"}");
+        } else {
+            problem(ex, 503, "Service Unavailable", "SERVICE_UNAVAILABLE", "The service is not ready to serve requests.");
+        }
+    }
+
     private void sendContract(HttpExchange ex) throws IOException {
         try (InputStream in = WaitlistHttpServer.class.getResourceAsStream("/openapi/openapi.yaml")) {
             if (in == null) {
@@ -288,7 +321,7 @@ public final class WaitlistHttpServer {
     }
 
     static List<String> supportedRoutes() {
-        return List.of("GET /v1/health", "GET /v1/openapi.yaml", "GET /v1/offering",
+        return List.of("GET /v1/health", "GET /v1/health/ready", "GET /v1/openapi.yaml", "GET /v1/offering",
                 "PUT /v1/offering/enrollments/{learnerId}", "DELETE /v1/offering/enrollments/{learnerId}",
                 "PUT /v1/learners/{learnerId}");
     }
