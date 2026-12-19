@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM maven:3.9-eclipse-temurin-21 AS build
+FROM maven:3.10.2-eclipse-temurin-27 AS build
 WORKDIR /build
 # H2-03: the OpenTelemetry Java agent, pinned, verified against its published SHA-256 (the build fails on a mismatch).
 # Same digest on Maven Central (.sha256) and on the GitHub release asset v2.34.0. Bump version and hash together, and
