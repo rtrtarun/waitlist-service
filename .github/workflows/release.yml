@@ -320,6 +320,9 @@ jobs:
       DIGEST: ${{ needs.publish.outputs.digest }}
       RELEASED: ${{ needs.publish.outputs.released }}
     steps:
+      # Only for docker/postgres: the database roles the published image runs with.
+      - uses: actions/checkout@v7
+
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -346,14 +349,23 @@ jobs:
           done
           docker pull "${IMAGE}@${DIGEST}"
 
-      # The password is generated here, masked and never echoed (rule 5).
+      # The passwords are generated here, masked and never echoed (rule 5). init-roles.sh creates the DML-only
+      # app role and the migrator role as Compose does, so the image runs in migrator mode (H2-08).
       - name: Start PostgreSQL and the published image
         run: |
           pw="$(openssl rand -hex 24)"
           echo "::add-mask::${pw}"
+          app_pw="$(openssl rand -hex 24)"
+          echo "::add-mask::${app_pw}"
+          migrator_pw="$(openssl rand -hex 24)"
+          echo "::add-mask::${migrator_pw}"
           docker network create waitlist-verify >/dev/null
-          POSTGRES_PASSWORD="${pw}" docker run -d --name verify-db --network waitlist-verify \
+          POSTGRES_PASSWORD="${pw}" DB_APP_PASSWORD="${app_pw}" DB_MIGRATOR_PASSWORD="${migrator_pw}" \
+            docker run -d --name verify-db --network waitlist-verify \
             -e POSTGRES_DB=waitlist -e POSTGRES_USER=waitlist -e POSTGRES_PASSWORD \
+            -e DB_APP_PASSWORD -e DB_MIGRATOR_PASSWORD \
+            -v "${PWD}/docker/postgres/init-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro" \
+            -v "${PWD}/docker/postgres/roles.sql:/opt/waitlist/roles.sql:ro" \
             --health-cmd "pg_isready -h 127.0.0.1 -U waitlist -d waitlist" \
             --health-interval 2s --health-timeout 3s --health-retries 30 \
             postgres:16-alpine >/dev/null
@@ -375,9 +387,10 @@ jobs:
             echo "AUTH_AUDIENCE=waitlist-api"
           } >> "${GITHUB_ENV}"
           export AUTH_HMAC_SECRET="${key}" AUTH_ISSUER=waitlist-verify AUTH_AUDIENCE=waitlist-api
-          DB_PASSWORD="${pw}" docker run -d --name verify-api --network waitlist-verify -p 8080:8080 \
+          DB_PASSWORD="${app_pw}" DB_MIGRATOR_PASSWORD="${migrator_pw}" docker run -d --name verify-api --network waitlist-verify -p 8080:8080 \
             -e DATABASE_URL=jdbc:postgresql://verify-db:5432/waitlist \
-            -e DB_USER=waitlist -e DB_PASSWORD \
+            -e DB_USER=waitlist_app -e DB_PASSWORD \
+            -e DB_MIGRATOR_USER=waitlist_migrator -e DB_MIGRATOR_PASSWORD \
             -e AUTH_ISSUER -e AUTH_AUDIENCE -e AUTH_HMAC_SECRET \
             -e PREREQUISITES=CS101 \
             "${IMAGE}@${DIGEST}" >/dev/null
