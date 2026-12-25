@@ -28,11 +28,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 class DevTokenCliTest {
     private static final String ISS = "https://issuer.test";
     private static final String AUD = "waitlist-api";
+    private static final SecureRandom RANDOM = new SecureRandom(); // declared before SECRET, which uses it
     private static final String SECRET = randomSecret(); // generated per run, never a fixed public string
 
     private static String randomSecret() {
         byte[] bytes = new byte[48];
-        new SecureRandom().nextBytes(bytes);
+        RANDOM.nextBytes(bytes);
         return Base64.getEncoder().encodeToString(bytes);
     }
 

@@ -81,6 +81,13 @@ class JsonLoggingTest {
         }
 
         @Override
+        public void write(byte[] b, int off, int len) {
+            for (int i = off; i < off + len; i++) {
+                write(b[i]); // still byte by byte, so an unguarded write would interleave
+            }
+        }
+
+        @Override
         public void close() {
             closed = true;
         }
