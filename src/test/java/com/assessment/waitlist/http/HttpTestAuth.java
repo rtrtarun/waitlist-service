@@ -23,11 +23,12 @@ import java.util.List;
  * Public only for {@link #sign}, which the end-to-end token helper reuses with the stack's shared secret (test-strategy 6.7).
  */
 public final class HttpTestAuth {
+    private static final SecureRandom RANDOM = new SecureRandom(); // declared before SECRET, which uses it
     static final String SECRET = randomSecret(); // generated per run, never a fixed public string
 
     private static String randomSecret() {
         byte[] bytes = new byte[48];
-        new SecureRandom().nextBytes(bytes);
+        RANDOM.nextBytes(bytes);
         return Base64.getEncoder().encodeToString(bytes);
     }
     static final String ISS = "https://issuer.test";

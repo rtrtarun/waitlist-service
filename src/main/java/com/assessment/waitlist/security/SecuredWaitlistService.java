@@ -197,7 +197,7 @@ public final class SecuredWaitlistService {
         return switch (outcome) {
             case IdempotentOutcome.Executed<R> e -> executed.apply(e.result());
             case IdempotentOutcome.Replayed<R> ignored -> "REPLAYED";
-            case IdempotentOutcome.KeyReused<R> ignored -> "KEY_REUSED";
+            case IdempotentOutcome.KeyReused<R>() -> "KEY_REUSED";
         };
     }
 

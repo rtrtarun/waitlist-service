@@ -191,7 +191,7 @@ public abstract class IdempotentOfferingServiceTest {
                             responses.add(e.response());
                         }
                         case IdempotentOutcome.Replayed<DropResult> r -> responses.add(r.response());
-                        case IdempotentOutcome.KeyReused<DropResult> k -> throw new AssertionError("key reused");
+                        case IdempotentOutcome.KeyReused<DropResult>() -> throw new AssertionError("key reused");
                     }
                 }
             }

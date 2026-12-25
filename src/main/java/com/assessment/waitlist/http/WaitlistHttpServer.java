@@ -334,7 +334,7 @@ public final class WaitlistHttpServer {
             }
             case IdempotentOutcome.Replayed<R> replayed ->
                     send(ex, replayed.response().status(), replayed.response().body());
-            case IdempotentOutcome.KeyReused<R> ignored ->
+            case IdempotentOutcome.KeyReused<R>() ->
                     problem(ex, 422, "Unprocessable Content", "IDEMPOTENCY_KEY_REUSED", KEY_REUSED_DETAIL);
         }
     }

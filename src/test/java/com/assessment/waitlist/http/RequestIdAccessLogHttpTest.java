@@ -181,7 +181,6 @@ class RequestIdAccessLogHttpTest {
     @Test
     void everyStatusEchoesAGeneratedIdWhenNoneIsSent() throws Exception {
         record Case(int status, HttpResponse<String> res) { }
-        var directory = new InMemoryLearnerDirectory();
         var failing = new WaitlistHttpServer(HttpTestAuth.verifier(),
                 HttpTestAuth.secured(WaitlistHttpApiTest.throwing(CourseOfferingService.class),
                         WaitlistHttpApiTest.throwing(LearnerRegistry.class)),

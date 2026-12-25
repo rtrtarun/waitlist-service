@@ -10,6 +10,11 @@ init_roles() (
     psql -q -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'SQL'
 SET log_statement = 'none';
 SET log_min_error_statement = 'panic';
+-- Duration logging and transaction sampling write the statement text too, whatever log_statement says.
+SET log_min_duration_statement = -1;
+SET log_min_duration_sample = -1;
+SET log_transaction_sample_rate = 0;
+SET log_duration = off;
 \getenv app_password DB_APP_PASSWORD
 \getenv migrator_password DB_MIGRATOR_PASSWORD
 \o /dev/null

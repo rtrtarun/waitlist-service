@@ -5,8 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.assessment.waitlist.model.DropStatus;
+import com.assessment.waitlist.model.IdempotencyContext;
 import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingConfig;
+import com.assessment.waitlist.model.StoredResponse;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -74,6 +76,21 @@ class InMemoryPromotionLogTest {
         String line = new SimpleFormatter().formatMessage(record);
         assertTrue(line.contains("CS201") && line.contains("promoted"), line);
         assertFalse(line.contains("learner-"), line);
+    }
+
+    @Test
+    void aKeyedDropLogsItsPromotionOnceAndAReplayLogsNothing() {
+        service.enroll("learner-dropped");
+        service.enroll("learner-promoted");
+        IdempotencyContext context = IdempotencyContext.of("s", "DROP", "learner-dropped", "k1", "request");
+
+        for (int i = 0; i < 2; i++) {
+            service.drop("learner-dropped", context, r -> new StoredResponse(200, r.status().name()));
+        }
+
+        assertEquals(1, records.size());
+        assertEquals(Level.FINE, records.get(0).getLevel());
+        assertTrue(new SimpleFormatter().formatMessage(records.get(0)).contains("promoted"));
     }
 
     @Test
