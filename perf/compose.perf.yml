@@ -1,0 +1,12 @@
+# Overrides for perf/run.sh on top of the e2e profile: one API instance, a larger offering, and Hikari metrics
+# exported to the local collector. No host ports.
+services:
+  e2eapi:
+    environment:
+      CAPACITY: "100"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_TRACES_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
+      OTEL_METRIC_EXPORT_INTERVAL: "5000"
+  otel-collector:
+    networks: [e2e]
