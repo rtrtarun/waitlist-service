@@ -233,11 +233,20 @@ public final class PostgresCourseOfferingService implements CourseOfferingServic
                 c.commit();
                 return result;
             } catch (SQLException | RuntimeException e) {
-                c.rollback();
+                rollback(c, e);
                 throw e;
             }
         } catch (SQLException e) {
             throw new OfferingStoreException(name + " failed", e);
+        }
+    }
+
+    /** Rolls back after a failure; a failing rollback must not replace the original error. */
+    private static void rollback(Connection c, Exception original) {
+        try {
+            c.rollback();
+        } catch (SQLException | RuntimeException rollbackFailure) {
+            original.addSuppressed(rollbackFailure);
         }
     }
 
@@ -246,7 +255,7 @@ public final class PostgresCourseOfferingService implements CourseOfferingServic
             ps.setString(1, config.offeringId());
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
-                    throw new IllegalStateException("Offering row missing: " + config.offeringId());
+                    throw new OfferingStoreException("Offering row missing: " + config.offeringId(), null);
                 }
             }
         }
@@ -279,7 +288,7 @@ public final class PostgresCourseOfferingService implements CourseOfferingServic
                 }
                 c.commit();
             } catch (SQLException | RuntimeException e) {
-                c.rollback();
+                rollback(c, e);
                 throw e;
             }
         } catch (SQLException e) {
