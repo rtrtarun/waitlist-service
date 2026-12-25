@@ -265,7 +265,7 @@ The OpenAPI file declares the exact media type per operation and status, and the
 - Rate limiting per subject and per IP: at the gateway.
 - Token revocation and very short TTL policy: identity provider configuration.
 - Machine-to-machine clients (client credentials grant) map onto REGISTRAR or a new role later.
-- Database-level least privilege (separate migrator and app roles): task H2-08.
+- Database-level least privilege (separate migrator and app roles): implemented (H2-08), see [docker/postgres/roles.sql](../docker/postgres/roles.sql) and the README section "Database roles".
 - Learner self-status endpoint: implemented as task S1-10 (section 13).
 
 ## 13. Learner self-status (task S1-10, implemented; owner action O2 approved 2026-12-25)

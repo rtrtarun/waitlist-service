@@ -196,7 +196,7 @@ The service reads **environment variables** only. Docker Compose sets them from 
 | `PREREQUISITES` | none | Comma-separated course ids, for example `CS101,MATH101` |
 | `DATABASE_URL` | unset | JDBC URL. Unset means the in-memory store (state is lost on restart) |
 | `DB_USER`, `DB_PASSWORD` | `waitlist`, none | Database account of the connection pool. Needs DML only when the migrator is set |
-| `DB_MIGRATOR_USER`, `DB_MIGRATOR_PASSWORD` | none | Account for the start-up schema migration (DDL). Set both or neither: one alone stops the start-up. With neither, migrations run as `DB_USER` (a warning is logged), which then needs DDL rights |
+| `DB_MIGRATOR_USER`, `DB_MIGRATOR_PASSWORD` | none | Account for the start-up schema migration (DDL). Set both or neither: one alone stops the start-up. With neither, migrations run as `DB_USER` (a warning is logged), which then needs DDL rights. Do not mix the two modes against one database: objects created by another owner get no app grants |
 | `DB_POOL_SIZE` | `10` | HikariCP pool size |
 | `PORT` | `8080` | Listen port |
 | `BIND_ADDRESS` | loopback | Set to `0.0.0.0` in containers (the image does this) |
@@ -270,6 +270,10 @@ docker compose up -d --wait db      # recreates db with the new variables and sc
 docker compose exec db sh /docker-entrypoint-initdb.d/10-roles.sh
 docker compose up -d --build
 ```
+
+The two passwords must differ: the script refuses equal ones, such as two unchanged `change-me` placeholders. If that happens on the very first start, the `db` container stops with the volume already initialised; set different values in `.env` and run the same four commands.
+
+The script also removes `waitlist_app`'s membership in the migrator, the superuser and PostgreSQL's predefined data and server-access roles. Other memberships granted by hand are not cleared.
 
 The script hands the existing tables to the migrator and grants the app role its rights. It is safe to run again, for example after changing either password in `.env` (repeat the four commands). On a database that Compose does not manage, run `roles.sql` as a superuser that owns the existing tables, with the four `roles.*` settings set in the session as `init-roles.sh` does.
 

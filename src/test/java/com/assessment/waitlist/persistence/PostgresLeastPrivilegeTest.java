@@ -2,7 +2,9 @@ package com.assessment.waitlist.persistence;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.assessment.waitlist.model.EnrollStatus;
 import com.assessment.waitlist.model.OfferingConfig;
@@ -81,22 +83,31 @@ class PostgresLeastPrivilegeTest {
                     + "AND tablename <> 'flyway_schema_history'");
             assertEquals(Set.of("offerings", "learners", "registrations", "later_feature"), Set.copyOf(tables));
             c.setAutoCommit(false);
-            for (String table : tables) {
-                String anyColumn = column(c, "SELECT column_name FROM information_schema.columns "
-                        + "WHERE table_schema = 'public' AND table_name = '" + table + "'").get(0);
-                st.executeQuery("SELECT * FROM " + table).close();
-                st.executeUpdate("UPDATE " + table + " SET " + anyColumn + " = " + anyColumn);
-            }
-            // Referencing rows first: registrations points at offerings.
-            for (String table : List.of("registrations", "offerings", "learners", "later_feature")) {
-                st.executeUpdate("DELETE FROM " + table);
+            // Fixed statements: the assertion above pins the set of tables. Referencing rows are deleted first.
+            for (String dml : List.of(
+                    "SELECT * FROM registrations", "SELECT * FROM offerings", "SELECT * FROM learners",
+                    "SELECT * FROM later_feature",
+                    "UPDATE registrations SET state = state", "UPDATE offerings SET capacity = capacity",
+                    "UPDATE learners SET completed_courses = completed_courses", "UPDATE later_feature SET v = v",
+                    "DELETE FROM registrations", "DELETE FROM offerings", "DELETE FROM learners",
+                    "DELETE FROM later_feature")) {
+                st.execute(dml);
             }
             st.executeUpdate("INSERT INTO offerings (offering_id, capacity, prerequisites) VALUES ('X', 1, '{}')");
             st.executeUpdate("INSERT INTO later_feature (v) VALUES ('x')"); // uses the table's own sequence
-            for (String sequence : column(c,
-                    "SELECT sequencename FROM pg_sequences WHERE schemaname = 'public'")) {
-                st.executeQuery("SELECT nextval('" + sequence + "')").close();
-                st.executeQuery("SELECT last_value FROM " + sequence).close();
+            List<String> sequences = column(c,
+                    "SELECT sequencename FROM pg_sequences WHERE schemaname = 'public'");
+            assertEquals(Set.of("registration_seq", "later_feature_id_seq", "later_sequence"), Set.copyOf(sequences));
+            try (PreparedStatement use = c.prepareStatement(
+                    "SELECT nextval(?::regclass), has_sequence_privilege(?, 'SELECT')")) {
+                for (String sequence : sequences) {
+                    use.setString(1, sequence);
+                    use.setString(2, sequence);
+                    try (ResultSet rs = use.executeQuery()) {
+                        rs.next();
+                        assertTrue(rs.getBoolean(2), sequence);
+                    }
+                }
             }
             c.rollback();
         }
@@ -134,6 +145,31 @@ class PostgresLeastPrivilegeTest {
                 assertEquals(DENIED, e.getSQLState(), forbidden);
             }
         }
+    }
+
+    @Test
+    void rerunningTheScriptRemovesRiskyMembershipsOfTheAppRole() throws Exception {
+        createRoles();
+        execute(admin(url()), "GRANT " + migrator + " TO " + app, "GRANT pg_write_all_data TO " + app,
+                "GRANT pg_read_all_data TO " + app);
+
+        createRoles();
+
+        try (Connection c = admin(url()); PreparedStatement ps = c.prepareStatement(
+                "SELECT count(*) FROM pg_auth_members WHERE member = ?::regrole")) {
+            ps.setString(1, app);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                assertEquals(0, rs.getInt(1));
+            }
+        }
+    }
+
+    @Test
+    void scriptRefusesEqualPasswordsWithoutPrintingThem() {
+        SQLException e = assertThrows(SQLException.class, () -> createRoles(appPassword, appPassword));
+        assertTrue(e.getMessage().contains("passwords must differ"), "unexpected refusal");
+        assertFalse(e.getMessage().contains(appPassword), "message leaks the password");
     }
 
     @Test
@@ -176,11 +212,15 @@ class PostgresLeastPrivilegeTest {
 
     /** As init-roles.sh does: the settings in the session, then the script. */
     private void createRoles() throws Exception {
+        createRoles(appPassword, migratorPassword);
+    }
+
+    private void createRoles(String forApp, String forMigrator) throws Exception {
         try (Connection c = admin(url());
                 PreparedStatement set = c.prepareStatement("SELECT set_config(?, ?, false)");
                 Statement st = c.createStatement()) {
-            for (String[] setting : new String[][] {{"app_user", app}, {"app_password", appPassword},
-                    {"migrator_user", migrator}, {"migrator_password", migratorPassword}}) {
+            for (String[] setting : new String[][] {{"app_user", app}, {"app_password", forApp},
+                    {"migrator_user", migrator}, {"migrator_password", forMigrator}}) {
                 set.setString(1, "roles." + setting[0]);
                 set.setString(2, setting[1]);
                 set.executeQuery().close();

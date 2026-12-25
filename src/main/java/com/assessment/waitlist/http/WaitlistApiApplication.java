@@ -71,7 +71,9 @@ public final class WaitlistApiApplication {
                 Database.migrate(pool, migrator.user(), migrator.password());
             } else {
                 LOG.log(System.Logger.Level.WARNING,
-                        "DB_MIGRATOR_USER is not set: migrations run as DB_USER, which then needs DDL rights");
+                        "DB_MIGRATOR_USER is not set: migrations run as DB_USER, which then needs DDL rights. "
+                                + "Do not mix this with migrator mode on one database: the app role gets no grants "
+                                + "on objects created here");
                 Database.migrate(pool);
             }
             var pgRegistry = new PostgresLearnerDirectory(pool);

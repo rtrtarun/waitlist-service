@@ -2,7 +2,9 @@
 -- DML only. Run by the bootstrap superuser with the settings roles.app_user, roles.app_password,
 -- roles.migrator_user and roles.migrator_password set in the session (init-roles.sh does that). Plain SQL, so the
 -- PostgreSQL tests execute this same file over JDBC. Safe to run again: it rotates the passwords to the given values
--- and hands objects created by the running superuser (a volume from before H2-08) to the migrator.
+-- and hands objects created by the running superuser (a volume from before H2-08) to the migrator. It also removes
+-- the app role's membership in the migrator, the running superuser and the predefined data and server-access roles;
+-- any other membership granted by hand is not cleared.
 DO $$
 DECLARE
     app text := current_setting('roles.app_user');
@@ -20,14 +22,34 @@ BEGIN
     IF app_password = '' OR migrator_password = '' THEN
         RAISE EXCEPTION 'the app and migrator passwords must not be empty';
     END IF;
+    IF app_password = migrator_password THEN
+        RAISE EXCEPTION 'the app and migrator passwords must differ';
+    END IF;
 
     FOR role_name, role_password IN VALUES (app, app_password), (migrator, migrator_password) LOOP
         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
             EXECUTE format('CREATE ROLE %I', role_name);
         END IF;
-        EXECUTE format('ALTER ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS '
-                || 'PASSWORD %L', role_name, role_password);
+        -- A failure would otherwise report the statement, password included, to psql and the server log.
+        BEGIN
+            EXECUTE format('ALTER ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS '
+                    || 'PASSWORD %L', role_name, role_password);
+        EXCEPTION WHEN OTHERS THEN
+            RAISE EXCEPTION 'setting the password of % failed', role_name;
+        END;
         EXECUTE format('ALTER ROLE %I RESET ALL', role_name);
+    END LOOP;
+
+    FOR obj IN
+        SELECT r.rolname AS name, g.rolname AS grantor
+        FROM pg_auth_members m
+        JOIN pg_roles r ON r.oid = m.roleid
+        JOIN pg_roles g ON g.oid = m.grantor
+        WHERE m.member = (SELECT oid FROM pg_roles WHERE rolname = app)
+          AND r.rolname IN (migrator, current_user, 'pg_read_all_data', 'pg_write_all_data',
+                  'pg_read_server_files', 'pg_write_server_files', 'pg_execute_server_program', 'pg_signal_backend')
+    LOOP
+        EXECUTE format('REVOKE %I FROM %I GRANTED BY %I CASCADE', obj.name, app, obj.grantor);
     END LOOP;
 
     -- No CONNECT or TEMPORARY through PUBLIC: a temporary table is DDL as well.
