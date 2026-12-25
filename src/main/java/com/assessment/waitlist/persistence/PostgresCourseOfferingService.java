@@ -6,6 +6,7 @@ import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.DropStatus;
 import com.assessment.waitlist.model.EnrollResult;
 import com.assessment.waitlist.model.EnrollStatus;
+import com.assessment.waitlist.model.LearnerIds;
 import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
@@ -61,18 +62,18 @@ public final class PostgresCourseOfferingService implements CourseOfferingServic
 
     @Override
     public EnrollResult enroll(String learnerId) {
-        if (!isValidId(learnerId)) {
+        if (!LearnerIds.isValid(learnerId)) {
             return new EnrollResult(EnrollStatus.INVALID_REQUEST, learnerId, Optional.empty(), Set.of(),
-                    "learnerId must be non-blank with no leading/trailing whitespace.");
+                    LearnerIds.RULE);
         }
         return inTransaction("enroll", c -> doEnroll(c, learnerId));
     }
 
     @Override
     public DropResult drop(String learnerId) {
-        if (!isValidId(learnerId)) {
+        if (!LearnerIds.isValid(learnerId)) {
             return new DropResult(DropStatus.INVALID_REQUEST, learnerId, Optional.empty(), List.of(),
-                    "learnerId must be non-blank with no leading/trailing whitespace.");
+                    LearnerIds.RULE);
         }
         return inTransaction("drop", c -> doDrop(c, learnerId));
     }
@@ -113,7 +114,7 @@ public final class PostgresCourseOfferingService implements CourseOfferingServic
      */
     @Override
     public RegistrationStatus statusOf(String learnerId) {
-        if (!isValidId(learnerId)) {
+        if (!LearnerIds.isValid(learnerId)) {
             return new RegistrationStatus(learnerId, RegistrationState.INVALID_REQUEST, Optional.empty());
         }
         return inTransaction("statusOf", c -> {
@@ -401,9 +402,5 @@ public final class PostgresCourseOfferingService implements CourseOfferingServic
             }
             return ps.executeUpdate();
         }
-    }
-
-    private static boolean isValidId(String id) {
-        return id != null && !id.isBlank() && id.equals(id.strip());
     }
 }

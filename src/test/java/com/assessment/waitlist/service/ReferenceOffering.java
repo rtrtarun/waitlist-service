@@ -114,7 +114,9 @@ final class ReferenceOffering {
     }
 
     private static boolean isValidId(String id) {
-        return id != null && !id.isBlank() && id.equals(id.strip());
+        // written out independently of LearnerIds: no control character, and no Unicode space at either end
+        return id != null && !id.isEmpty() && !id.matches("(?s).*\\p{Cc}.*")
+                && !id.matches("(?s)^[\\p{Z}\\s].*") && !id.matches("(?s).*[\\p{Z}\\s]$");
     }
 
     private static EnrollResult enrollResult(EnrollStatus status, String learnerId, Optional<Integer> position,

@@ -296,6 +296,43 @@ public abstract class CourseOfferingServiceTest {
         assertEquals(before, service.getSnapshot());
     }
 
+    // ---- learner id rule (O6) ----
+
+    @Test
+    void idsWithControlCharactersOrPaddingAreInvalidEverywhereAndChangeNothing() {
+        eligible("s1", "s2", "s3");
+        for (String id : new String[] {"s1", "s2", "s3"}) {
+            service.enroll(id);
+        }
+        OfferingSnapshot before = service.getSnapshot();
+        for (String bad : new String[] {
+                // control characters anywhere: newline, CR, tab, NUL, DEL, C1 (NEL and U+009F)
+                "a\nb", "a\rb", "a\tb", "a\u0000b", "a\u007Fb", "a\u0085b", "a\u009Fb", "\u0001a", "a\u007F",
+                // padding: NBSP and other Unicode spaces and separators, at either end or alone
+                "\u00A0a", "a\u00A0", "\u00A0", "\u2003a", "a\u2007", "a\u202F", "\u3000", "\u2028a"}) {
+            assertEquals(EnrollStatus.INVALID_REQUEST, service.enroll(bad).status(), bad);
+            assertEquals(DropStatus.INVALID_REQUEST, service.drop(bad).status(), bad);
+            assertEquals(status(bad, RegistrationState.INVALID_REQUEST), service.statusOf(bad), bad);
+            assertThrows(IllegalArgumentException.class, () -> directory.registerLearner(bad, Set.of(PREREQ)), bad);
+            assertThrows(IllegalArgumentException.class,
+                    () -> directory.updateCompletedCourses(bad, Set.of(PREREQ)), bad);
+        }
+        assertEquals(before, service.getSnapshot());
+    }
+
+    @Test
+    void innerSpacesAndZeroWidthCharactersStayValid() {
+        CourseOfferingService svc = newService(10);
+        // Inner spaces (ASCII, NBSP, em space, line separator) and zero-width characters are not control characters.
+        String[] ids = {"a b", "a\u00A0b", "a\u2003b", "a\u2028b", "a\u200Bb", "\u200Ba", "a\uFEFF"};
+        eligible(ids);
+        for (String id : ids) {
+            assertEquals(EnrollStatus.ENROLLED, svc.enroll(id).status(), id);
+            assertEquals(status(id, RegistrationState.ENROLLED), svc.statusOf(id), id);
+            assertEquals(DropStatus.DROPPED, svc.drop(id).status(), id);
+        }
+    }
+
     @Test
     void unknownAndRepeatedDropsReturnNotEnrolled() {
         eligible("s1");

@@ -8,6 +8,7 @@ import com.assessment.waitlist.model.DropStatus;
 import com.assessment.waitlist.model.EnrollResult;
 import com.assessment.waitlist.model.EnrollStatus;
 import com.assessment.waitlist.model.Learner;
+import com.assessment.waitlist.model.LearnerIds;
 import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
@@ -58,9 +59,9 @@ public class InMemoryCourseOfferingService implements CourseOfferingService, Sto
 
     @Override
     public EnrollResult enroll(String learnerId) {
-        if (!isValidId(learnerId)) {
+        if (!LearnerIds.isValid(learnerId)) {
             return new EnrollResult(EnrollStatus.INVALID_REQUEST, learnerId, Optional.empty(), Set.of(),
-                    "learnerId must be non-blank with no leading/trailing whitespace.");
+                    LearnerIds.RULE);
         }
         lock.lock();
         try {
@@ -97,9 +98,9 @@ public class InMemoryCourseOfferingService implements CourseOfferingService, Sto
 
     @Override
     public DropResult drop(String learnerId) {
-        if (!isValidId(learnerId)) {
+        if (!LearnerIds.isValid(learnerId)) {
             return new DropResult(DropStatus.INVALID_REQUEST, learnerId, Optional.empty(), List.of(),
-                    "learnerId must be non-blank with no leading/trailing whitespace.");
+                    LearnerIds.RULE);
         }
         List<String> lookupFailures = new ArrayList<>(); // exception class names, logged after the lock is released
         DropResult result;
@@ -176,7 +177,7 @@ public class InMemoryCourseOfferingService implements CourseOfferingService, Sto
 
     @Override
     public RegistrationStatus statusOf(String learnerId) {
-        if (!isValidId(learnerId)) {
+        if (!LearnerIds.isValid(learnerId)) {
             return new RegistrationStatus(learnerId, RegistrationState.INVALID_REQUEST, Optional.empty());
         }
         lock.lock();
@@ -271,9 +272,5 @@ public class InMemoryCourseOfferingService implements CourseOfferingService, Sto
             pos++;
         }
         throw new IllegalStateException("Learner not on waitlist: " + learnerId);
-    }
-
-    private static boolean isValidId(String id) {
-        return id != null && !id.isBlank() && id.equals(id.strip());
     }
 }

@@ -368,7 +368,7 @@ class SecuredWaitlistServiceTest {
     void putLearnerInvalidInputKeepsTheRegistryException() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> secured.putLearner(ADMIN, " new ", Set.of()));
-        assertEquals("learnerId must be non-blank with no leading/trailing whitespace.", e.getMessage());
+        assertEquals("learnerId must be non-blank with no leading/trailing whitespace and no control characters.", e.getMessage());
         assertThrows(IllegalArgumentException.class, () -> secured.putLearner(ADMIN, "new", null));
         assertEquals(Optional.empty(), directory.findLearner("new"));
         assertEquals(2, records.size(), "one decision line per call");

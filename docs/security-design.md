@@ -71,7 +71,7 @@ Token verification (including any JWKS fetch) happens before the domain call, so
 | `exp` | Required; not expired (60 s clock skew) |
 | `nbf` | If present, honoured (60 s skew) |
 | `iat` | Required |
-| `sub` | Required; non-blank, no leading/trailing whitespace. This is the caller's identity and, for learners, their `learnerId` |
+| `sub` | Required; non-blank, no leading/trailing whitespace (the padding predicate of the learner id rule, design-spec 2 rule 7: NBSP included). This is the caller's identity and, for learners, their `learnerId`. A `sub` with an inner control character authenticates, but its own-id requests get the domain 400 `INVALID_REQUEST` (5.5) |
 | roles | Located by `AUTH_ROLES_CLAIM` (default `roles`). A plain name selects a top-level claim (`roles`, `cognito:groups`, or a namespaced URL claim such as `https://example.com/roles`). A value starting with `/` is a JSON Pointer (RFC 6901) into the claims, for nested formats such as `/realm_access/roles`. The value must be an array of strings. Absent or JSON `null` = no roles. Any other non-array value, or an array containing `null` or a non-string element (for example `["LEARNER", null]` or `["LEARNER", 1]`) = 401 |
 
 ### 4.4 Roles from the token
@@ -162,14 +162,15 @@ Path-segment edge cases (verified against the running server on 2026-12-12; test
 | `%zz` (malformed escape) | 400 text/html from the JDK server (step 0) | same | same |
 | empty (`.../enrollments/`) | 401 | 403 | 400 `INVALID_REQUEST` |
 | `%20a` / `a%20` | 401 | 403 | 400 `INVALID_REQUEST` |
+| `%C2%A0a` / `a%C2%A0` (NBSP or another Unicode space at either end) | 401 | 403 | 400 `INVALID_REQUEST` |
 | `a%2Fb` (decodes to `a/b`) | 401 | 403 | domain result for id `a/b` (for example 404 `LEARNER_NOT_FOUND`) |
 | `a+b` (`+` is literal in paths) | 401 | 403 | domain result for id `a+b` |
 | `a` | 401 | allowed | allowed |
 | `%FF` (decodes to U+FFFD) | 401 | 403 | domain result for that id (404 `LEARNER_NOT_FOUND`) |
-| `a%0Ab` (newline inside) | 401 | 403, and the denial log line must not contain a raw newline (section 8) | domain result for id `a\nb` (404) |
+| `a%0Ab` (newline, or any other control character) | 401 | 403, and the denial log line must not contain a raw newline (section 8) | 400 `INVALID_REQUEST` (O6) |
 | `POST /v1/health` or `POST /v1/health/ready` | 401 | 405 | 405 |
 
-The rows above give the results of `PUT` and `DELETE`. For `GET` (status read, section 13) the columns are the same, except that on the `a%2Fb`, `a+b`, `%FF` and `a%0Ab` rows the admin gets 200 with state `NOT_PRESENT`, not 404.
+The rows above give the results of `PUT` and `DELETE`. For `GET` (status read, section 13) the columns are the same, except that on the `a%2Fb`, `a+b` and `%FF` rows the admin gets 200 with state `NOT_PRESENT`, not 404.
 
 Decoding: the JDK server already rejects malformed escapes (step 0), and `URLDecoder` replaces invalid UTF-8 rather than failing, so a decode error in the adapter is not expected. If one occurs anyway, the adapter answers 400 problem+json `BAD_REQUEST` at step 1, before authentication (syntax-only, same for every caller), never a 500.
 

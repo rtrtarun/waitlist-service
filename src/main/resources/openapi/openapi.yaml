@@ -181,7 +181,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/RegistrationStatus'
         '400':
-          description: INVALID_REQUEST (blank or untrimmed learnerId)
+          description: INVALID_REQUEST (learnerId blank, padded with whitespace, or containing a control character)
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
@@ -223,7 +223,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/EnrollResult'
         '400':
-          description: INVALID_REQUEST (blank or untrimmed learnerId)
+          description: INVALID_REQUEST (learnerId blank, padded with whitespace, or containing a control character)
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
@@ -445,7 +445,9 @@ components:
       name: learnerId
       in: path
       required: true
-      description: Non-blank identifier with no leading or trailing whitespace (URL-encoded).
+      description: >
+        Non-blank identifier with no leading or trailing Unicode whitespace (NBSP and other space separators
+        included) and no ISO control character anywhere (URL-encoded).
       schema:
         type: string
   responses:
