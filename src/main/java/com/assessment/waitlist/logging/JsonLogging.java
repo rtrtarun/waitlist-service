@@ -17,11 +17,15 @@ import java.util.logging.Logger;
 /**
  * Logging setup: one JSON object per line on standard output. {@code System.Logger} (used by all production code)
  * and SLF4J (HikariCP, through {@code slf4j-jdk14}) both run on {@code java.util.logging} here, so replacing the root
- * logger's handlers changes the output of every logger in the application; the default level (INFO) is unchanged.
+ * logger's handlers changes the output of every logger in the application; the default level (INFO) is unchanged,
+ * except for Flyway, whose INFO lines quote the JDBC URL.
  */
 public final class JsonLogging {
     /** Strong reference: {@code java.util.logging} holds named loggers weakly, so an unreferenced level would be lost. */
     private static final Logger HTTP_SERVER_LOGGER = Logger.getLogger("com.sun.net.httpserver");
+
+    /** Flyway logs the JDBC URL at INFO and masks only some of its parameters, so only warnings and errors pass. */
+    private static final Logger FLYWAY_LOGGER = Logger.getLogger("org.flywaydb");
 
     private JsonLogging() {
     }
@@ -41,6 +45,7 @@ public final class JsonLogging {
         root.addHandler(handler);
         // The JDK server logs at FINE and below if an operator lowers the root level; keep it at INFO whatever happens.
         HTTP_SERVER_LOGGER.setLevel(Level.INFO);
+        FLYWAY_LOGGER.setLevel(Level.WARNING);
         return handler;
     }
 
