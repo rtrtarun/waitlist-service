@@ -29,7 +29,7 @@
         <type>pom</type>
         <scope>import</scope>
       </dependency>
-      <!-- Aligns the Jackson modules that the test-only contract validator pulls in at mixed versions (T-05). -->
+      <!-- Aligns the Jackson modules that the contract validator (test, T-05) and Flyway (runtime, H2-04) pull in. -->
       <dependency>
         <groupId>com.fasterxml.jackson</groupId>
         <artifactId>jackson-bom</artifactId>

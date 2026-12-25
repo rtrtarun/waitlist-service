@@ -3,16 +3,15 @@ package com.assessment.waitlist.persistence;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
-import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
-import org.flywaydb.core.api.FlywayException;
-import org.flywaydb.core.api.configuration.FluentConfiguration;
 
 /** Connection pool creation and idempotent schema migration. Credentials are never logged. */
 public final class Database {
     private static final long MIGRATION_LOCK_KEY = 727001L;
+    private static final System.Logger LOG = System.getLogger(Database.class.getName());
 
     private Database() {}
 
@@ -38,25 +37,29 @@ public final class Database {
      * <p>A database created before Flyway (non-empty, no history table) is baselined at version 0, so V1 still runs
      * against it. V1 only creates what is missing, which keeps existing rows and also covers a schema that holds
      * unrelated objects but not the service's tables.
+     *
+     * <p>The lock and Flyway use connections of their own, opened from the pool's URL and credentials, so that
+     * DB_POOL_SIZE=1, or several callers sharing one pool, cannot starve a migration. The lock is a session lock: the
+     * URL must reach PostgreSQL directly or through a session-mode pooler. The lock connection is opened first, with
+     * the driver, because Flyway's own connection error quotes the JDBC URL.
      */
-    public static void migrate(DataSource ds) {
-        FluentConfiguration config = Flyway.configure()
-                .locations("classpath:db/migration")
-                .failOnMissingLocations(true)
-                .baselineOnMigrate(true)
-                .baselineVersion("0");
-        // The lock and Flyway use connections of their own, not the request pool's, so that DB_POOL_SIZE=1, or
-        // several callers sharing one pool, cannot starve a migration.
-        if (ds instanceof HikariDataSource pool) {
-            config.dataSource(pool.getJdbcUrl(), pool.getUsername(), pool.getPassword());
-        } else {
-            config.dataSource(ds);
-        }
+    public static void migrate(HikariDataSource pool) {
+        String url = pool.getJdbcUrl();
         // Closing the connection releases the session lock, also when the migration fails.
-        try (Connection lock = config.getDataSource().getConnection(); Statement st = lock.createStatement()) {
+        try (Connection lock = DriverManager.getConnection(url, pool.getUsername(), pool.getPassword());
+                Statement st = lock.createStatement()) {
             st.execute("SELECT pg_advisory_lock(" + MIGRATION_LOCK_KEY + ")");
-            config.load().migrate();
-        } catch (SQLException | FlywayException e) {
+            int applied = Flyway.configure()
+                    .dataSource(url, pool.getUsername(), pool.getPassword())
+                    .locations("classpath:db/migration")
+                    .failOnMissingLocations(true)
+                    .baselineOnMigrate(true)
+                    .baselineVersion("0")
+                    .load()
+                    .migrate()
+                    .migrationsExecuted;
+            LOG.log(System.Logger.Level.INFO, "Schema migrations applied: {0}", String.valueOf(applied));
+        } catch (SQLException | RuntimeException e) {
             throw new OfferingStoreException("Schema migration failed", e);
         }
     }

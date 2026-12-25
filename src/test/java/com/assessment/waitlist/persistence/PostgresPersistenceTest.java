@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.assessment.waitlist.api.CourseOfferingService;
 import com.assessment.waitlist.api.LearnerRegistry;
+import com.assessment.waitlist.logging.JsonLogging;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.DropStatus;
 import com.assessment.waitlist.model.EnrollResult;
@@ -19,15 +20,18 @@ import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.service.CourseOfferingServiceTest;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
+import java.sql.Types;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -47,6 +51,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntFunction;
+import java.util.logging.Handler;
 import java.util.logging.Logger;
 import java.util.stream.IntStream;
 import javax.sql.DataSource;
@@ -291,8 +296,27 @@ class PostgresPersistenceTest {
         PostgresLearnerDirectory directory = new PostgresLearnerDirectory(ds);
         PostgresCourseOfferingService service = new PostgresCourseOfferingService(ds, CONFIG, directory);
         OfferingSnapshot snapshot = service.getSnapshot();
-        assertEquals(List.of("old-enrolled"), snapshot.enrolledIds());
-        assertEquals(List.of("old-waiting"), snapshot.waitlistIds());
+        assertEquals(OLD_ENROLLED, snapshot.enrolledIds());
+        assertEquals(OLD_WAITING, snapshot.waitlistIds());
+
+        directory.registerLearner("new", Set.of(PREREQ));
+        assertEquals(EnrollStatus.WAITLISTED, service.enroll("new").status());
+
+        List<String> queue = new ArrayList<>(OLD_WAITING);
+        queue.add("new");
+        assertEquals(queue, service.getSnapshot().waitlistIds());
+        assertEquals(queue, waitlistInSequenceOrder(ds), "the sequence continues after the old rows");
+    }
+
+    private static List<String> waitlistInSequenceOrder(DataSource ds) throws SQLException {
+        List<String> ids = new ArrayList<>();
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
+                "SELECT learner_id FROM registrations WHERE state = 'WAITLISTED' ORDER BY queue_seq")) {
+            while (rs.next()) {
+                ids.add(rs.getString(1));
+            }
+        }
+        return ids;
     }
 
     @Test
@@ -313,8 +337,13 @@ class PostgresPersistenceTest {
             HikariDataSource ds = openPool(schemaUrl(schema), 1);
             createPreFlywayDatabase(ds);
 
+            // Worker 0 is an instance of the previous version starting at the same time.
             List<Boolean> done = race(4, i -> () -> {
-                Database.migrate(ds);
+                if (i == 0) {
+                    startPreFlywayInstance(schemaUrl(schema));
+                } else {
+                    Database.migrate(ds);
+                }
                 return true;
             });
 
@@ -324,20 +353,80 @@ class PostgresPersistenceTest {
         }
     }
 
-    /** The schema as the pre-Flyway service created it (a frozen copy of its schema.sql), with some rows. */
-    private static void createPreFlywayDatabase(DataSource ds) throws Exception {
-        String sql;
-        try (InputStream in = PostgresPersistenceTest.class.getResourceAsStream("/db/pre-flyway-schema.sql")) {
-            sql = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+    @Test
+    void migrationUnderTheProductionLoggingSetupNeverLogsTheJdbcUrl() throws SQLException {
+        String schema = freshSchema("h204_log_secrets");
+        String canary = "canary-" + UUID.randomUUID();
+        HikariDataSource ds = openPool(schemaUrl(schema) + "&sslpassword=" + canary, 1);
+        Logger root = Logger.getLogger("");
+        List<Handler> before = List.of(root.getHandlers());
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        JsonLogging.install(out);
+        try {
+            Database.migrate(ds);
+        } finally {
+            for (Handler h : root.getHandlers()) {
+                root.removeHandler(h);
+            }
+            before.forEach(root::addHandler);
         }
+
+        String logged = out.toString(StandardCharsets.UTF_8);
+        assertTrue(logged.contains("Schema migrations applied: 2"), "the handler must see the migration");
+        assertFalse(logged.contains("jdbc:"), "the JDBC URL must not be logged");
+        assertFalse(logged.contains(canary), "no parameter of the JDBC URL must be logged");
+    }
+
+    private static final List<String> OLD_ENROLLED = List.of("old-e1", "old-e2", "old-e3");
+    private static final List<String> OLD_WAITING = List.of("old-w1", "old-w2", "old-w3");
+
+    /** The schema as the pre-Flyway service created it (a frozen copy of its schema.sql). */
+    private static String preFlywaySchema() throws Exception {
+        try (InputStream in = PostgresPersistenceTest.class.getResourceAsStream("/db/pre-flyway-schema.sql")) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    /** What the previous version did at start-up: its script in one transaction, under the same advisory lock. */
+    private static void startPreFlywayInstance(String jdbcUrl) throws Exception {
+        try (Connection c = DriverManager.getConnection(jdbcUrl, user(), password());
+                Statement st = c.createStatement()) {
+            c.setAutoCommit(false);
+            st.execute("SELECT pg_advisory_xact_lock(727001)");
+            st.execute(preFlywaySchema());
+            c.commit();
+        }
+    }
+
+    /** A pre-Flyway database with a full offering and three learners waiting, in order. */
+    private static void createPreFlywayDatabase(DataSource ds) throws Exception {
+        String sql = preFlywaySchema();
         try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
             st.execute(sql);
-            st.execute("INSERT INTO offerings VALUES ('" + CONFIG.offeringId() + "', " + CONFIG.capacity()
-                    + ", ARRAY['" + PREREQ + "'])");
-            st.execute("INSERT INTO registrations (offering_id, learner_id, state, enrolled_seq) VALUES ('"
-                    + CONFIG.offeringId() + "', 'old-enrolled', 'ENROLLED', 1)");
-            st.execute("INSERT INTO registrations (offering_id, learner_id, state) VALUES ('"
-                    + CONFIG.offeringId() + "', 'old-waiting', 'WAITLISTED')");
+        }
+        try (Connection c = ds.getConnection();
+                PreparedStatement offering = c.prepareStatement("INSERT INTO offerings VALUES (?, ?, ?)");
+                PreparedStatement registration = c.prepareStatement(
+                        "INSERT INTO registrations (offering_id, learner_id, state, enrolled_seq) VALUES (?, ?, ?, ?)")) {
+            offering.setString(1, CONFIG.offeringId());
+            offering.setInt(2, CONFIG.capacity());
+            offering.setArray(3, c.createArrayOf("text", new String[] {PREREQ}));
+            offering.executeUpdate();
+
+            registration.setString(1, CONFIG.offeringId());
+            long seq = 0;
+            for (String id : OLD_ENROLLED) {
+                registration.setString(2, id);
+                registration.setString(3, "ENROLLED");
+                registration.setLong(4, ++seq);
+                registration.executeUpdate();
+            }
+            for (String id : OLD_WAITING) {
+                registration.setString(2, id);
+                registration.setString(3, "WAITLISTED");
+                registration.setNull(4, Types.BIGINT);
+                registration.executeUpdate();
+            }
         }
     }
 
@@ -592,7 +681,8 @@ class PostgresPersistenceTest {
                 () -> routedService.drop("w1"),
                 routedService::getSnapshot,
                 () -> new PostgresLearnerDirectory(unreachable).registerLearner("n2", Set.of(PREREQ)),
-                () -> new PostgresCourseOfferingService(unreachable, CONFIG, new PostgresLearnerDirectory(unreachable)));
+                () -> new PostgresCourseOfferingService(unreachable, CONFIG, new PostgresLearnerDirectory(unreachable)),
+                () -> Database.migrate(unreachable));
         for (Executable op : operations) {
             OfferingStoreException e = assertThrows(OfferingStoreException.class, op);
             assertNoCredentials(e, badPassword, badUrl, password(), url());
