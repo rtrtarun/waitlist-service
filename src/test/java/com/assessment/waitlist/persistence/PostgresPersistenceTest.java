@@ -19,7 +19,9 @@ import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.service.CourseOfferingServiceTest;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import java.io.InputStream;
 import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -84,7 +86,8 @@ class PostgresPersistenceTest {
     private static final String PREREQ = "CS101";
     private static final OfferingConfig CONFIG = new OfferingConfig(OFFERING, 3, Set.of(PREREQ));
     private static final Set<String> SCHEMA_OBJECTS = Set.of("offerings", "offerings_pkey", "learners",
-            "learners_pkey", "registrations", "registrations_pkey", "registration_seq", "idx_registrations_queue");
+            "learners_pkey", "registrations", "registrations_pkey", "registration_seq", "idx_registrations_queue",
+            "flyway_schema_history", "flyway_schema_history_pk", "flyway_schema_history_s_idx");
     private static final int ROUNDS_OF_CONCURRENT_MIGRATION = 10;
     private static final int BURST_ROUNDS = 5;
     /**
@@ -270,6 +273,95 @@ class PostgresPersistenceTest {
             directory.registerLearner("a", Set.of(PREREQ));
             assertEquals(EnrollStatus.ENROLLED, service.enroll("a").status());
             ds.close(); // keep the connection count flat across rounds (cleanUp closes it again harmlessly)
+        }
+    }
+
+    @Test
+    void preFlywayDatabaseIsBaselinedAndUpgradedWithoutLosingData() throws Exception {
+        String schema = freshSchema("h204_pre_flyway");
+        HikariDataSource ds = openPool(schemaUrl(schema), 1);
+        createPreFlywayDatabase(ds);
+
+        Database.migrate(ds);
+        Database.migrate(ds);
+
+        assertEquals(List.of("0", "1", "2"), appliedVersions(ds));
+        assertEquals(SCHEMA_OBJECTS, catalog(schema).keySet());
+        assertAuditColumns(ds);
+        PostgresLearnerDirectory directory = new PostgresLearnerDirectory(ds);
+        PostgresCourseOfferingService service = new PostgresCourseOfferingService(ds, CONFIG, directory);
+        OfferingSnapshot snapshot = service.getSnapshot();
+        assertEquals(List.of("old-enrolled"), snapshot.enrolledIds());
+        assertEquals(List.of("old-waiting"), snapshot.waitlistIds());
+    }
+
+    @Test
+    void freshDatabaseAppliesBothVersionsAndHasAuditColumns() throws SQLException {
+        String schema = freshSchema("h204_fresh");
+        HikariDataSource ds = openPool(schemaUrl(schema), 1);
+
+        Database.migrate(ds);
+
+        assertEquals(List.of("1", "2"), appliedVersions(ds));
+        assertAuditColumns(ds);
+    }
+
+    @Test
+    void fourConcurrentMigrationsOfAPreFlywayDatabaseAllSucceed() throws Exception {
+        for (int round = 0; round < ROUNDS_OF_CONCURRENT_MIGRATION; round++) {
+            String schema = freshSchema("h204_pre_flyway_concurrent_" + round);
+            HikariDataSource ds = openPool(schemaUrl(schema), 1);
+            createPreFlywayDatabase(ds);
+
+            List<Boolean> done = race(4, i -> () -> {
+                Database.migrate(ds);
+                return true;
+            });
+
+            assertEquals(List.of(true, true, true, true), done);
+            assertEquals(List.of("0", "1", "2"), appliedVersions(ds));
+            ds.close();
+        }
+    }
+
+    /** The schema as the pre-Flyway service created it (a frozen copy of its schema.sql), with some rows. */
+    private static void createPreFlywayDatabase(DataSource ds) throws Exception {
+        String sql;
+        try (InputStream in = PostgresPersistenceTest.class.getResourceAsStream("/db/pre-flyway-schema.sql")) {
+            sql = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute(sql);
+            st.execute("INSERT INTO offerings VALUES ('" + CONFIG.offeringId() + "', " + CONFIG.capacity()
+                    + ", ARRAY['" + PREREQ + "'])");
+            st.execute("INSERT INTO registrations (offering_id, learner_id, state, enrolled_seq) VALUES ('"
+                    + CONFIG.offeringId() + "', 'old-enrolled', 'ENROLLED', 1)");
+            st.execute("INSERT INTO registrations (offering_id, learner_id, state) VALUES ('"
+                    + CONFIG.offeringId() + "', 'old-waiting', 'WAITLISTED')");
+        }
+    }
+
+    private static List<String> appliedVersions(DataSource ds) throws SQLException {
+        List<String> versions = new ArrayList<>();
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
+                "SELECT version FROM flyway_schema_history WHERE success AND version IS NOT NULL "
+                        + "ORDER BY installed_rank")) {
+            while (rs.next()) {
+                versions.add(rs.getString(1));
+            }
+        }
+        return versions;
+    }
+
+    /** Every table has both audit columns, NOT NULL with a default, so existing rows are filled too. */
+    private static void assertAuditColumns(DataSource ds) throws SQLException {
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
+                "SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() "
+                        + "AND table_name IN ('offerings', 'learners', 'registrations') "
+                        + "AND column_name IN ('created_at', 'updated_at') "
+                        + "AND is_nullable = 'NO' AND column_default IS NOT NULL")) {
+            assertTrue(rs.next());
+            assertEquals(6, rs.getInt(1));
         }
     }
 
