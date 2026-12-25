@@ -296,6 +296,20 @@ class JwtTokenVerifierTest {
     }
 
     @Test
+    void clockSkewBoundaryIsSixtySeconds() throws Exception {
+        Instant now = Instant.now();
+        Date issued = Date.from(now.minusSeconds(600));
+        assertEquals("s1", hmac.verify(hs256(claims().issueTime(issued)
+                .expirationTime(Date.from(now.minusSeconds(50))).build())).subject());
+        assertEquals("expired", rejected(hmac, hs256(claims().issueTime(issued)
+                .expirationTime(Date.from(now.minusSeconds(70))).build())));
+        assertEquals("s1", hmac.verify(hs256(claims().notBeforeTime(Date.from(now.plusSeconds(50))).build()))
+                .subject());
+        assertEquals("not yet valid",
+                rejected(hmac, hs256(claims().notBeforeTime(Date.from(now.plusSeconds(70))).build())));
+    }
+
+    @Test
     void missingExpIsRejected() {
         assertEquals("missing required claim", rejected(hmac, hs256(claims().expirationTime(null).build())));
     }
@@ -537,6 +551,20 @@ class JwtTokenVerifierTest {
     // ------------------------------------------------------------------ size and nesting
 
     @Test
+    void tokenOfExactlyTheMaximumLengthIsAccepted() throws Exception {
+        JWTClaimsSet.Builder builder = claims();
+        String token = hs256(builder.claim("pad", "").build());
+        // three claim bytes are four token characters: start just below the limit, then step by one byte
+        for (int pad = (JwtTokenVerifier.MAX_TOKEN_LENGTH - token.length()) / 4 * 3 - 3;
+                token.length() < JwtTokenVerifier.MAX_TOKEN_LENGTH; pad++) {
+            token = hs256(builder.claim("pad", "x".repeat(pad)).build());
+        }
+        assertEquals(JwtTokenVerifier.MAX_TOKEN_LENGTH, token.length());
+        assertEquals("s1", hmac.verify(token).subject());
+        assertEquals("token too large", rejected(hmac, token + "x"));
+    }
+
+    @Test
     void tokenOverSixteenKilobytesIsRejectedEvenIfValidlySigned() throws Exception {
         String near = hs256(claims().claim("pad", "x".repeat(11_000)).build());
         assertTrue(near.length() < JwtTokenVerifier.MAX_TOKEN_LENGTH);
@@ -648,8 +676,10 @@ class JwtTokenVerifierTest {
         String token = hs256(claims().claim("a/b", Map.of("c~d", List.of("ADMIN"))).build());
         assertEquals(Set.of(Role.ADMIN), slash.verify(token).roles());
 
+        JwtTokenVerifier first = JwtTokenVerifier.hmac(SECRET, ISS, AUD, "/groups/0");
         JwtTokenVerifier indexed = JwtTokenVerifier.hmac(SECRET, ISS, AUD, "/groups/1");
         String groups = hs256(claims().claim("groups", List.of(List.of("LEARNER"), List.of("ADMIN"))).build());
+        assertEquals(Set.of(Role.LEARNER), first.verify(groups).roles(), "index 0 is inside the array");
         assertEquals(Set.of(Role.ADMIN), indexed.verify(groups).roles());
         JwtTokenVerifier outOfRange = JwtTokenVerifier.hmac(SECRET, ISS, AUD, "/groups/2");
         assertEquals(Set.of(), outOfRange.verify(groups).roles());
