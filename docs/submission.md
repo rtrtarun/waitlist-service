@@ -69,8 +69,8 @@ Risk, stated plainly: an assessor grading strictly against the scope boundaries 
 | T-09 performance figures | No latency target in the brief. Built after submission (`perf/README.md`) |
 | ~~H2-03 metrics and OTLP export~~ | Built anyway at the owner's request (section 7) |
 | ~~H2-04 Flyway~~ | Built: versioned migrations V1 (baseline) and V2 (audit columns) |
-| H2-08 DB roles | Schema is small and stable; migrations are versioned and locked. In progress |
-| H2-07 idempotency keys | Owner action O5 approved 2026-12-25; in progress |
+| ~~H2-08 DB roles~~ | Built: a migrator role owns the schema; the API serves requests with a DML-only role |
+| ~~H2-07 idempotency keys~~ | Owner action O5 approved 2026-12-25; built after submission (PR #55) |
 | S1-10 self-status | Owner action O2 approved 2026-12-25; built after submission (PR #51) and merged |
 
 ## 6. Submission tasks

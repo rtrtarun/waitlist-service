@@ -4,6 +4,8 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import org.flywaydb.core.Flyway;
@@ -38,19 +40,28 @@ public final class Database {
      * against it. V1 only creates what is missing, which keeps existing rows and also covers a schema that holds
      * unrelated objects but not the service's tables.
      *
-     * <p>The lock and Flyway use connections of their own, opened from the pool's URL and credentials, so that
+     * <p>The lock and Flyway use connections of their own, opened from the pool's URL, so that
      * DB_POOL_SIZE=1, or several callers sharing one pool, cannot starve a migration. The lock is a session lock: the
      * URL must reach PostgreSQL directly or through a session-mode pooler. The lock connection is opened first, with
      * the driver, because Flyway's own connection error quotes the JDBC URL.
      */
     public static void migrate(HikariDataSource pool) {
+        migrate(pool, pool.getUsername(), pool.getPassword());
+    }
+
+    /**
+     * As {@link #migrate(HikariDataSource)}, with the lock and Flyway on connections of the migrator account, so the
+     * pool's account needs no DDL rights. Its DML rights on the new objects come from the migrator's default
+     * privileges (docker/postgres/roles.sql); its write access to Flyway's history table is taken away here.
+     */
+    public static void migrate(HikariDataSource pool, String migratorUser, String migratorPassword) {
         String url = pool.getJdbcUrl();
         // Closing the connection releases the session lock, also when the migration fails.
-        try (Connection lock = DriverManager.getConnection(url, pool.getUsername(), pool.getPassword());
+        try (Connection lock = DriverManager.getConnection(url, migratorUser, migratorPassword);
                 Statement st = lock.createStatement()) {
             st.execute("SELECT pg_advisory_lock(" + MIGRATION_LOCK_KEY + ")");
             int applied = Flyway.configure()
-                    .dataSource(url, pool.getUsername(), pool.getPassword())
+                    .dataSource(url, migratorUser, migratorPassword)
                     .locations("classpath:db/migration")
                     .failOnMissingLocations(true)
                     .baselineOnMigrate(true)
@@ -58,9 +69,24 @@ public final class Database {
                     .load()
                     .migrate()
                     .migrationsExecuted;
+            if (!migratorUser.equals(pool.getUsername())) {
+                protectHistory(lock, pool.getUsername());
+            }
             LOG.log(System.Logger.Level.INFO, "Schema migrations applied: {0}", String.valueOf(applied));
         } catch (SQLException | RuntimeException e) {
             throw new OfferingStoreException("Schema migration failed", e);
+        }
+    }
+
+    /** The default privileges also cover Flyway's history table, which the app account must not be able to edit. */
+    private static void protectHistory(Connection migrator, String appUser) throws SQLException {
+        try (PreparedStatement ps = migrator.prepareStatement(
+                "SELECT format('REVOKE INSERT, UPDATE, DELETE ON flyway_schema_history FROM %I', ?::text)")) {
+            ps.setString(1, appUser);
+            try (ResultSet rs = ps.executeQuery(); Statement st = migrator.createStatement()) {
+                rs.next();
+                st.execute(rs.getString(1));
+            }
         }
     }
 }

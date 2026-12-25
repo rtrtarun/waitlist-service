@@ -25,6 +25,8 @@ import java.time.Clock;
  *   <li>OFFERING_ID (CS201), CAPACITY (30), PREREQUISITES (comma-separated, default none)</li>
  *   <li>DATABASE_URL (jdbc:postgresql://host:5432/db), DB_USER, DB_PASSWORD, DB_POOL_SIZE (10):
  *       when DATABASE_URL is set the PostgreSQL store is used, otherwise state is in memory</li>
+ *   <li>DB_MIGRATOR_USER, DB_MIGRATOR_PASSWORD (both or neither): the account for the start-up schema migration,
+ *       so that DB_USER needs DML rights only; without them the migration runs as DB_USER</li>
  *   <li>IDEMPOTENCY_MAX_ENTRIES (10000): stored Idempotency-Key responses the in-memory store keeps, oldest
  *       evicted first; not used with PostgreSQL</li>
  *   <li>AUTH_ISSUER, AUTH_AUDIENCE (required), exactly one of AUTH_JWKS_URL or AUTH_HMAC_SECRET (required),
@@ -67,7 +69,16 @@ public final class WaitlistApiApplication {
         HikariDataSource pool = null;
         if (cfg.databaseUrl().isPresent()) {
             pool = Database.createPool(cfg.databaseUrl().get(), cfg.dbUser(), cfg.dbPassword(), cfg.dbPoolSize());
-            Database.migrate(pool);
+            if (cfg.migrator().isPresent()) {
+                var migrator = cfg.migrator().get();
+                Database.migrate(pool, migrator.user(), migrator.password());
+            } else {
+                LOG.log(System.Logger.Level.WARNING,
+                        "DB_MIGRATOR_USER is not set: migrations run as DB_USER, which then needs DDL rights. "
+                                + "Do not mix this with migrator mode on one database: the app role gets no grants "
+                                + "on objects created here");
+                Database.migrate(pool);
+            }
             var pgRegistry = new PostgresLearnerDirectory(pool);
             registry = pgRegistry;
             var pgService = new PostgresCourseOfferingService(pool, config, pgRegistry);
