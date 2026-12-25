@@ -12,7 +12,7 @@ info:
 
     Error media types: domain outcomes (EnrollResult and DropResult, including their 400, 404, 409
     and 422) are application/json and clients read the body status field. Every other error (learner
-    setup and waitlist paging validation 400, 401 with a WWW-Authenticate header, 403, unknown path 404, 405 with an Allow header, 500) is RFC 9457
+    setup, waitlist paging and Idempotency-Key validation 400, Idempotency-Key reuse 422, 401 with a WWW-Authenticate header, 403, unknown path 404, 405 with an Allow header, 500) is RFC 9457
     application/problem+json with the Problem schema. A malformed request URI (for example a bad
     percent-escape) can receive a plain-HTML 400 from the server itself, before the application runs.
 
@@ -202,7 +202,12 @@ paths:
       description: >
         Not idempotent in status terms: a repeat request returns 409 and creates no duplicate record.
 
+        Retries: send an Idempotency-Key header (see its description under parameters) to get the first response
+        again instead of running the operation a second time.
+
         Roles: LEARNER (own learnerId only; any other id is 403), REGISTRAR, ADMIN.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '201':
           description: ENROLLED
@@ -223,7 +228,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/EnrollResult'
         '400':
-          description: INVALID_REQUEST (learnerId blank, padded with whitespace, or containing a control character)
+          description: >
+            INVALID_REQUEST (learnerId blank, padded with whitespace, or containing a control character;
+            application/json), or an invalid Idempotency-Key header (problem details, code BAD_REQUEST)
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
@@ -231,6 +238,9 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EnrollResult'
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '404':
           description: LEARNER_NOT_FOUND
           headers:
@@ -250,7 +260,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/EnrollResult'
         '422':
-          description: PREREQUISITE_NOT_MET (missingPrerequisites lists the gaps)
+          description: >
+            PREREQUISITE_NOT_MET (application/json; missingPrerequisites lists the gaps), or the Idempotency-Key was
+            already used with a different request (problem details, code IDEMPOTENCY_KEY_REUSED; nothing changes)
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
@@ -258,6 +270,9 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EnrollResult'
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -268,7 +283,12 @@ paths:
       tags: [Enrollment]
       operationId: drop
       summary: Drop an enrolled learner (promotes the earliest eligible waitlisted learner) or leave the waitlist
-      description: 'Roles: LEARNER (own learnerId only; any other id is 403), REGISTRAR, ADMIN.'
+      description: >
+        Roles: LEARNER (own learnerId only; any other id is 403), REGISTRAR, ADMIN.
+
+        Retries: send an Idempotency-Key header (see its description under parameters).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: DROPPED (promotedLearnerId may be null) or REMOVED_FROM_WAITLIST
@@ -280,7 +300,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/DropResult'
         '400':
-          description: INVALID_REQUEST
+          description: >
+            INVALID_REQUEST (application/json), or an invalid Idempotency-Key header (problem details, code
+            BAD_REQUEST)
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
@@ -288,6 +310,9 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DropResult'
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '404':
           description: NOT_ENROLLED (unknown or already dropped); state unchanged
           headers:
@@ -297,6 +322,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DropResult'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -441,6 +468,24 @@ components:
         The effective id is returned in the X-Request-Id response header.
       schema:
         type: string
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: >
+        Optional retry key, 1 to 255 visible ASCII characters (use a new random value, for example a UUID, for each
+        intended operation, and the same value only to retry it). Scoped to the authenticated subject, the method,
+        the learnerId and the key. For 24 hours, the same request with the same key gets the stored status and body
+        of the first one and changes nothing, even if the state has changed since (a retried enroll after a drop does
+        not enroll again). Domain outcomes are stored, successful or not, except INVALID_REQUEST; 401, 403, 500 and
+        problem responses are not. The same key with a different query string or body (only the first
+        8192 bytes of a body are read and compared) gets 422. An invalid value or
+        a repeated header gets 400. Authorization is checked before any stored response is returned.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+        pattern: '^[!-~]{1,255}$'
     LearnerId:
       name: learnerId
       in: path
@@ -451,6 +496,17 @@ components:
       schema:
         type: string
   responses:
+    IdempotencyKeyReused:
+      description: >
+        The Idempotency-Key was already used with a different request (problem details, code
+        IDEMPOTENCY_KEY_REUSED; fixed detail text); nothing changes
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     Unauthorized:
       description: Missing or invalid bearer token (problem details, code UNAUTHORIZED; fixed detail text, never the reason)
       headers:

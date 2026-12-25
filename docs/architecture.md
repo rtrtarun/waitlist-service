@@ -42,7 +42,7 @@ Out of scope: course catalog, multiple offerings or terms, payments, token issui
 | [04-architecture-contract.md](04-architecture-contract.md) | The fixed Java contract (types, evaluation order, invariants) |
 | [design-spec.md](design-spec.md) | Proportionate design specification and test traceability |
 | `src/main/resources/openapi/openapi.yaml` | Published HTTP contract (served at `GET /v1/openapi.yaml`) |
-| `src/main/resources/db/migration/` | Database schema as Flyway scripts: V1 baseline, V2 audit columns |
+| `src/main/resources/db/migration/` | Database schema as Flyway scripts: V1 baseline, V2 audit columns, V3 idempotency keys |
 | [ai-use-log.md](ai-use-log.md) | AI prompt/use record and verification evidence |
 | [security-design.md](security-design.md) | Authentication and authorization design (RBAC + ownership), error contract, test plan |
 | [implementation/README.md](implementation/README.md) | Task backlog (S1, T, H2, SUB), rules, brief template, progress, departures |
@@ -166,6 +166,7 @@ Runtime selection: `DATABASE_URL` set -> PostgreSQL; unset -> in-memory.
 | Component | Package | Responsibility |
 |---|---|---|
 | `CourseOfferingService` | api | enroll / drop / snapshot contract; thread-safe; no throws for domain failures |
+| `IdempotentOfferingService` | api | enroll / drop with a stored response per idempotency scope, atomic with the operation (H2-07); implemented by both stores |
 | `LearnerDirectory` | api | Read-only live learner lookup |
 | `LearnerRegistry` | api | Directory plus register/update/remove (setup and test support) |
 | `EnrollStatus`, `DropStatus` | model | Exhaustive outcome enums |
@@ -247,6 +248,8 @@ sequenceDiagram
 ```
 The in-memory implementation performs the same steps under its `ReentrantLock`, scanning an `Iterator` and calling `it.remove()` for the promoted learner only.
 
+**Idempotency-Key (H2-07), enroll and drop.** The handler checks the header's syntax and hashes the query string and body; `SecuredWaitlistService` checks the permission, then builds the scope digest from the token subject, operation, learnerId and key. Inside the operation's own transaction, after the offering row lock (in memory: under the same lock), the store deletes up to 100 expired rows, looks up a row younger than 24 hours, and either replays it, refuses it (other request hash: 422) or runs the operation and stores status and body before committing. Two requests with one key, on one instance or two, therefore queue on the lock: one runs, the other replays. A failure rolls both back.
+
 ### 10.3 Startup
 Read environment (`AppConfig.fromEnv`) -> build the token verifier (`JwtTokenVerifier.fromConfig`; fails fast, before any database work, naming the variable and never the value) -> create pool -> `Database.migrate` (Flyway, advisory-locked) -> create service (insert/verify offering row) -> wrap it in `SecuredWaitlistService` -> start HTTP server -> register shutdown hook (stop server, close pool). Startup prints the auth mode and issuer (never the secret) and the store in use to standard output.
 
@@ -268,6 +271,8 @@ HTTP status mapping:
 | enroll / drop | INVALID_REQUEST | 400 |
 | drop | DROPPED, REMOVED_FROM_WAITLIST | 200 |
 | drop | NOT_ENROLLED | 404 |
+| enroll / drop with `Idempotency-Key` | invalid key | 400 problem+json (`BAD_REQUEST`) |
+| enroll / drop with `Idempotency-Key` | key reused with a different request | 422 problem+json (`IDEMPOTENCY_KEY_REUSED`) |
 | any protected route | missing or invalid bearer token | 401 problem+json (`WWW-Authenticate`) |
 | any protected route | authenticated but not allowed | 403 problem+json |
 | `PUT /v1/learners/{learnerId}` | invalid learner input | 400 problem+json (`BAD_REQUEST`) |
@@ -333,6 +338,14 @@ Behavioral difference between implementations: if the learner store fails while 
 erDiagram
   OFFERINGS ||--o{ REGISTRATIONS : has
   LEARNERS ||..o{ REGISTRATIONS : "referenced by id, no FK"
+  IDEMPOTENCY_KEYS {
+    text offering_id PK
+    text scope_hash PK "SHA-256 of subject, operation, learnerId, key"
+    text request_hash
+    smallint status
+    text body
+    timestamptz created_at "replayed for 24 h"
+  }
   OFFERINGS {
     text offering_id PK
     int capacity "CHECK >= 1"
@@ -435,7 +448,7 @@ Every transition that is not a success leaves state unchanged (failure atomicity
 | Fail-fast configuration | Offering definition check and auth configuration check on startup | Prevents silent invariant drift and an API running without working authentication |
 | Application service (guard) | `SecuredWaitlistService` around the domain services | Policy enforced once, outside the verified core and outside the HTTP adapter |
 | Default deny, central policy | `AccessPolicy` (one grant table) behind `SecuredWaitlistService`; public routes only via an explicit allow-list | A new route is protected unless it is deliberately made public |
-| Versioned migration | Flyway (V1 baseline, V2 audit columns, `baselineVersion` 0 for pre-Flyway databases) under an advisory lock | Schema history is recorded; safe concurrent starts |
+| Versioned migration | Flyway (V1 baseline, V2 audit columns, V3 idempotency keys, `baselineVersion` 0 for pre-Flyway databases) under an advisory lock | Schema history is recorded; safe concurrent starts |
 
 Deliberately not used: strategy/policy engine, observer/event bus, singleton, ORM, dependency-injection framework.
 
@@ -445,8 +458,8 @@ Every route except the three public ones needs `Authorization: Bearer <token>`. 
 | Method and path | Purpose | Who may call | Success | Key errors |
 |---|---|---|---|---|
 | `GET /v1/offering/enrollments/{learnerId}` | Own status: `ENROLLED`, `WAITLISTED` with position, or `NOT_PRESENT` (S1-10) | LEARNER (own id only), REGISTRAR, ADMIN | 200 | 400, 401, 403 |
-| `PUT /v1/offering/enrollments/{learnerId}` | Enroll or join waitlist | LEARNER (own id only), REGISTRAR, ADMIN | 201 / 202 | 400, 401, 403, 404, 409, 422 |
-| `DELETE /v1/offering/enrollments/{learnerId}` | Drop (promotes) or leave waitlist | LEARNER (own id only), REGISTRAR, ADMIN | 200 | 400, 401, 403, 404 |
+| `PUT /v1/offering/enrollments/{learnerId}` | Enroll or join waitlist | LEARNER (own id only), REGISTRAR, ADMIN | 201 / 202 | 400, 401, 403, 404, 409, 422 (`Idempotency-Key` optional) |
+| `DELETE /v1/offering/enrollments/{learnerId}` | Drop (promotes) or leave waitlist | LEARNER (own id only), REGISTRAR, ADMIN | 200 | 400, 401, 403, 404, 422 (`Idempotency-Key` optional) |
 | `GET /v1/offering` | Snapshot (lists other learners' ids; both lists deprecated) | REGISTRAR, ADMIN | 200 | 401, 403 |
 | `GET /v1/offering/waitlist?after=&limit=` | Keyset-paged waitlist ids in FIFO order, `nextAfter` cursor; limit 1 to 100, default 50 (H2-01) | REGISTRAR, ADMIN | 200 | 400, 401, 403 |
 | `GET /v1/offering/summary` | Counts only: capacity, enrolled, waitlisted, available seats (H2-01) | REGISTRAR, ADMIN | 200 | 401, 403 |

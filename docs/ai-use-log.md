@@ -244,3 +244,17 @@ Not yet performed; to run after tests are green: `/code-review high`, `/simplify
 - **Decision:** Edited. The first full run failed 4 HTTP tests whose route and role tables did not include `GET`; the tests were updated, not the behaviour. The four choices are recorded in handbook section 8. The read takes the offering row lock as the design says; a lighter read is listed as future work.
 - **Files:** `api/CourseOfferingService`, `model/RegistrationStatus`, `RegistrationState`, both services, `SecuredWaitlistService`, `http/*`, `openapi.yaml`, tests, docs.
 - **Verification (executed):** `docker compose --profile test run --rm tests` after the review fixes: `Tests run: 640, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`; `testdb` stopped.
+
+## Entry 35: H2-07 Idempotency-Key on enroll and drop
+- **Prompt (summary):** Dispatch H2-07 (Careful; O5 approved 2026-12-25) to the `implementer` agent: optional `Idempotency-Key` on PUT and DELETE enrollment, scoped SHA-256, replay for 24 h, 422 on a different request, stored in the same transaction. A second run merged `master` (H2-04, S1-10) into the branch.
+- **AI response summary:** new `IdempotentOfferingService` implemented by both stores, migration V3, authorization before any lookup, `openapi.yaml`, docs and tests. The status route of S1-10 ignores the header. Open: no per-subject quota on PostgreSQL, so keyed requests grow the table for 24 h.
+- **Decision:** Edited after review (no Critical). Fixed: an invalid key was answered 400 before the permission check (now 403 first); the in-memory store grew without bound (now capped, `IDEMPOTENCY_MAX_ENTRIES`); security-design 7 and 8, the encoder contract and contract coverage. Owner decision 2026-12-25: no in-app cap on the PostgreSQL table; a per-subject gateway rate limit is required before production.
+- **Files:** `api/IdempotentOfferingService`, `model/Idempotency*`, `model/StoredResponse`, both offering services, `SecuredWaitlistService`, `WaitlistHttpServer`, `db/migration/V3__idempotency_keys.sql`, `openapi.yaml`, tests, `README.md`, `docs/*`.
+- **Verification (executed):** `docker compose --profile test run --rm tests`: `Tests run: 681, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met`, `BUILD SUCCESS`. `docker compose build api` succeeded. `bash scripts/e2e.sh`: `e2e: PASSED (all three phases)`. No smoke call.
+
+## Entry 42: O6 learner ids reject control characters
+- **Prompt (summary):** Implement owner decision O6 (2026-12-25) and align the padding rule of learner ids with the token `sub` rule (Careful: domain and security). A second instruction merged `master` (H2-07) into the branch.
+- **AI response summary:** shared `model/LearnerIds` predicate used by both stores, the `Learner` record and the token verifier; shared, PostgreSQL and HTTP tests; docs and `openapi.yaml`; SQL in `docs/architecture.md` for ids stored earlier.
+- **Decision:** Pending owner review. The first full run failed one test that pinned the old rejection message; the test was updated. The merge kept both features and moved the H2-07 keyed operations to `LearnerIds.isValid`.
+- **Files:** `model/LearnerIds`, `model/Learner`, both offering services, `security/JwtTokenVerifier`, `openapi.yaml`, tests, `README.md`, `docs/*`.
+- **Verification (executed):** on the merged tree, `docker compose --profile test run --rm tests`: `Tests run: 690, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`; `docker compose build api` run.

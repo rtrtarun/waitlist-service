@@ -206,10 +206,12 @@ All non-domain error responses use `Content-Type: application/problem+json`:
 | Status | `code` | `detail` (fixed text; never the internal reason) |
 |---|---|---|
 | 400 | `BAD_REQUEST` | Validation message for learner setup input (as today) |
+| 400 | `BAD_REQUEST` | `PUT` or `DELETE` enrollment with an invalid or repeated `Idempotency-Key` (checked after the permission): "Invalid Idempotency-Key: send one header of 1 to 255 visible ASCII characters." |
 | 401 | `UNAUTHORIZED` | "Missing or invalid bearer token." |
 | 403 | `FORBIDDEN` | "You are not allowed to perform this operation." |
 | 404 | `NOT_FOUND` | "No such resource." |
 | 405 | `METHOD_NOT_ALLOWED` | "Allowed: <methods>" |
+| 422 | `IDEMPOTENCY_KEY_REUSED` | `PUT` or `DELETE` enrollment: "This Idempotency-Key was already used with a different request." |
 | 500 | `INTERNAL_ERROR` | "Unexpected server error." |
 
 Domain outcomes (`EnrollResult`, `DropResult`, including their 400/404/409/422 codes) keep their current JSON bodies; clients read the body `status` field. This split is documented in the OpenAPI file.
@@ -222,12 +224,15 @@ The same status code can therefore have two media types, intentionally:
 | Admin `PUT /v1/learners/%20s1%20` | 400 | `application/problem+json` | `Problem` (`BAD_REQUEST`) |
 | Admin `DELETE /v1/offering/enrollments/never-seen` | 404 | `application/json` | `DropResult` (`NOT_ENROLLED`) |
 | Anyone, unknown path | 404 | `application/problem+json` | `Problem` (`NOT_FOUND`) |
+| `PUT` or `DELETE` enrollment, invalid `Idempotency-Key` | 400 | `application/problem+json` | `Problem` (`BAD_REQUEST`) |
+| Admin `PUT` enrollment, missing prerequisite | 422 | `application/json` | `EnrollResult` (`PREREQUISITE_NOT_MET`) |
+| `PUT` or `DELETE` enrollment, `Idempotency-Key` reused with another request | 422 | `application/problem+json` | `Problem` (`IDEMPOTENCY_KEY_REUSED`) |
 The OpenAPI file declares the exact media type per operation and status, and the HTTP tests assert `Content-Type` for each row.
 
 ## 8. Logging and audit
 - Never log the `Authorization` header, the token, the HMAC secret, or a full claims set.
 - Authentication failure: DEBUG, reason only (for example "token rejected: expired").
-- Authorization decisions are logged once, by `SecuredWaitlistService`, with protocol-neutral fields only: `subject`, `operation` (`SNAPSHOT`, `WAITLIST_PAGE`, `SUMMARY`, `STATUS`, `ENROLL`, `DROP`, `PUT_LEARNER`), `target` learnerId, and `outcome` (`DENIED` with the missing permission, or the resulting domain status). Denials at INFO; successful mutations at INFO; successful reads at DEBUG. HTTP method and route belong to the access log (task H2-05), not here.
+- Authorization decisions are logged once, by `SecuredWaitlistService`, with protocol-neutral fields only: `subject`, `operation` (`SNAPSHOT`, `WAITLIST_PAGE`, `SUMMARY`, `STATUS`, `ENROLL`, `DROP`, `PUT_LEARNER`), `target` learnerId, and `outcome` (`DENIED` with the missing permission, or the resulting domain status; for a request with an `Idempotency-Key` also `REPLAYED`, the stored response was returned and nothing ran, or `KEY_REUSED`, refused with 422). Denials at INFO; successful mutations at INFO; successful reads at DEBUG. HTTP method and route belong to the access log (task H2-05), not here.
 - Sanitize every caller-controlled value before logging (`target`, `subject`): replace `\r`, `\n`, `\t` and other ISO control characters with their escaped form (`\n` as the two characters backslash and n), and truncate to 128 characters with a marker. Path parameters reach the log before domain validation, so `a%0Ab` must not split a log line (CRLF log injection). One shared helper does this; it has its own unit test.
 - Startup: INFO the auth mode (JWKS or HMAC) and issuer; never the secret or full URL query strings.
 - Public endpoints leak nothing: `/v1/health` returns only the static `{"status":"UP"}` and `/v1/health/ready` only `{"status":"READY"}` or, when the store does not answer within 2 seconds, a fixed 503 problem body (no version, dependency or host details). The readiness body never contains a dependency's error text.

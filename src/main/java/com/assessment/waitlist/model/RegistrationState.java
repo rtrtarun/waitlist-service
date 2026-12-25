@@ -6,6 +6,6 @@ public enum RegistrationState {
     WAITLISTED,
     /** Neither enrolled nor waitlisted: never registered and dropped are deliberately indistinguishable. */
     NOT_PRESENT,
-    /** The id is blank or untrimmed; nothing was read. */
+    /** The id breaks the learner id rule; nothing was read. */
     INVALID_REQUEST
 }
