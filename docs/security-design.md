@@ -1,6 +1,6 @@
 # Security Design: Authentication and Authorization (RBAC + ownership)
 
-Status: **implemented** (S1-01 to S1-09, with the S1-08 review fixes merged, see [implementation/README.md](implementation/README.md); S1-10, the learner self-status endpoint in section 13, waits for owner action O2 and is not built). This document is the specification those tasks implemented; when code and this document disagree, the implementer stops and reports. Where the implementation chose a detail the design leaves open, it is recorded in README section 8 (for example the JWKS refresh-limit semantics, the `invalid_token` challenge for several `Authorization` headers or an empty bearer token, and the decision-log line format).
+Status: **implemented** (S1-01 to S1-09, with the S1-08 review fixes merged, see [implementation/README.md](implementation/README.md); S1-10, the learner self-status endpoint in section 13, is implemented: owner action O2 was approved on 2026-12-25). This document is the specification those tasks implemented; when code and this document disagree, the implementer stops and reports. Where the implementation chose a detail the design leaves open, it is recorded in README section 8 (for example the JWKS refresh-limit semantics, the `invalid_token` challenge for several `Authorization` headers or an empty bearer token, and the decision-log line format).
 
 Related: [architecture.md](architecture.md) (current system), [production-architecture.md](production-architecture.md) (target checklist), `src/main/resources/openapi/openapi.yaml` (HTTP contract).
 
@@ -129,6 +129,7 @@ A principal's permissions are the union over its roles. The grant table lives in
 | `GET /v1/offering/summary` (H2-01) | - | 403 | yes | yes |
 | `PUT /v1/offering/enrollments/{learnerId}` | - | own id only, else 403 | yes | yes |
 | `DELETE /v1/offering/enrollments/{learnerId}` | - | own id only, else 403 | yes | yes |
+| `GET /v1/offering/enrollments/{learnerId}` (S1-10) | - | own id only, else 403 | yes | yes |
 | `PUT /v1/learners/{learnerId}` | - | 403 | 403 | yes |
 
 Every route not on the public allow-list requires authentication. The allow-list is exactly three routes: `GET /v1/health` (liveness), `GET /v1/health/ready` (readiness, H2-02: orchestrator probes carry no token) and `GET /v1/openapi.yaml`. A new route is protected by default; making it public requires adding it to the allow-list and this table.
@@ -263,9 +264,9 @@ The OpenAPI file declares the exact media type per operation and status, and the
 - Token revocation and very short TTL policy: identity provider configuration.
 - Machine-to-machine clients (client credentials grant) map onto REGISTRAR or a new role later.
 - Database-level least privilege (separate migrator and app roles): task H2-08.
-- Learner self-status endpoint: designed as task S1-10, gated on owner action O2 (section 13).
+- Learner self-status endpoint: implemented as task S1-10 (section 13).
 
-## 13. Learner self-status (task S1-10, only if owner action O2 is approved)
+## 13. Learner self-status (task S1-10, implemented; owner action O2 approved 2026-12-25)
 Problem: without a read endpoint a waitlisted learner can learn their position only by repeating a mutating `PUT` enroll.
 
 - Route: `GET /v1/offering/enrollments/{learnerId}`. Same ownership rule as enroll/drop (`ENROLLMENT_SELF` for own id, `ENROLLMENT_ANY` for any), so a learner can read only their own status.

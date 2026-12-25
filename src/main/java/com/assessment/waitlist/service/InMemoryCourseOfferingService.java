@@ -11,6 +11,8 @@ import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.RegistrationState;
+import com.assessment.waitlist.model.RegistrationStatus;
 import com.assessment.waitlist.model.WaitlistPage;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -167,6 +169,26 @@ public class InMemoryCourseOfferingService implements CourseOfferingService, Sto
         lock.lock();
         try {
             return new OfferingSummary(config.offeringId(), config.capacity(), enrolled.size(), waitlist.size());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public RegistrationStatus statusOf(String learnerId) {
+        if (!isValidId(learnerId)) {
+            return new RegistrationStatus(learnerId, RegistrationState.INVALID_REQUEST, Optional.empty());
+        }
+        lock.lock();
+        try {
+            if (enrolled.contains(learnerId)) {
+                return new RegistrationStatus(learnerId, RegistrationState.ENROLLED, Optional.empty());
+            }
+            if (waitlist.contains(learnerId)) {
+                return new RegistrationStatus(learnerId, RegistrationState.WAITLISTED,
+                        Optional.of(positionOf(learnerId)));
+            }
+            return new RegistrationStatus(learnerId, RegistrationState.NOT_PRESENT, Optional.empty());
         } finally {
             lock.unlock();
         }

@@ -4,6 +4,8 @@ import com.assessment.waitlist.api.StoreReadiness;
 import com.assessment.waitlist.logging.LogFields;
 import com.assessment.waitlist.logging.RequestContext;
 import com.assessment.waitlist.logging.RequestIds;
+import com.assessment.waitlist.model.RegistrationState;
+import com.assessment.waitlist.model.RegistrationStatus;
 import com.assessment.waitlist.model.WaitlistPage;
 import com.assessment.waitlist.model.WaitlistPageStatus;
 import com.assessment.waitlist.observability.Telemetry;
@@ -160,7 +162,7 @@ public final class WaitlistHttpServer {
         OFFERING("/v1/offering", "GET"),
         WAITLIST("/v1/offering/waitlist", "GET"),
         SUMMARY("/v1/offering/summary", "GET"),
-        ENROLLMENT("/v1/offering/enrollments/{learnerId}", "PUT, DELETE"),
+        ENROLLMENT("/v1/offering/enrollments/{learnerId}", "GET, PUT, DELETE"),
         LEARNER("/v1/learners/{learnerId}", "PUT"),
         /** No route matches: logged under this fixed word, never the raw path. */
         UNMATCHED("unmatched", null);
@@ -246,7 +248,9 @@ public final class WaitlistHttpServer {
                 case WAITLIST -> sendWaitlistPage(ex, principal);
                 case SUMMARY -> send(ex, 200, Json.summary(secured.summary(principal)));
                 case ENROLLMENT -> {
-                    if (method.equals("PUT")) {
+                    if (method.equals("GET")) {
+                        sendStatus(ex, principal, learnerId);
+                    } else if (method.equals("PUT")) {
                         var result = secured.enroll(principal, learnerId);
                         telemetry.recordEnroll(result);
                         send(ex, HttpStatusMapper.forEnroll(result.status()), Json.enrollResult(result));
@@ -350,6 +354,12 @@ public final class WaitlistHttpServer {
             }
         }
         return courses;
+    }
+
+    /** The caller's own standing (security-design 13): 200 for every state, NOT_PRESENT included; 400 for a bad id. */
+    private void sendStatus(HttpExchange ex, Principal principal, String learnerId) throws IOException {
+        RegistrationStatus status = secured.status(principal, learnerId);
+        send(ex, status.state() == RegistrationState.INVALID_REQUEST ? 400 : 200, Json.registrationStatus(status));
     }
 
     /** Page size when the request has no {@code limit} (openapi.yaml). The range check is the domain's. */
@@ -494,7 +504,8 @@ public final class WaitlistHttpServer {
 
     static List<String> supportedRoutes() {
         return List.of("GET /v1/health", "GET /v1/health/ready", "GET /v1/openapi.yaml", "GET /v1/offering",
-                "GET /v1/offering/waitlist", "GET /v1/offering/summary", "PUT /v1/offering/enrollments/{learnerId}", "DELETE /v1/offering/enrollments/{learnerId}",
+                "GET /v1/offering/waitlist", "GET /v1/offering/summary",
+                "GET /v1/offering/enrollments/{learnerId}", "PUT /v1/offering/enrollments/{learnerId}", "DELETE /v1/offering/enrollments/{learnerId}",
                 "PUT /v1/learners/{learnerId}");
     }
 }

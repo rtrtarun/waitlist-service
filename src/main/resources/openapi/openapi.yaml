@@ -20,7 +20,7 @@ info:
     `Authorization: Bearer <token>` header; without a valid token the response is 401 with a
     WWW-Authenticate header, and an authenticated caller who lacks permission gets 403. Roles come from
     the token (LEARNER, REGISTRAR, ADMIN; see the Role schema) and each operation lists the roles allowed
-    to call it. A LEARNER may enroll or drop only their own learnerId (the token subject); REGISTRAR and
+    to call it. A LEARNER may read the status of, enroll or drop only their own learnerId (the token subject); REGISTRAR and
     ADMIN may do so for any learner.
 
     Request ids: send an optional `X-Request-Id` header (1 to 64 characters from A-Z, a-z, 0-9, `.`, `_`, `-`);
@@ -161,6 +161,40 @@ paths:
     parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/LearnerId'
+    get:
+      tags: [Enrollment]
+      operationId: getRegistrationStatus
+      summary: The learner's own standing, without any other learner id
+      description: >
+        Read-only. NOT_PRESENT is a 200, not a 404: it does not say whether the learner never registered or has
+        dropped, or whether the id is known at all.
+
+        Roles: LEARNER (own learnerId only; any other id is 403), REGISTRAR, ADMIN.
+      responses:
+        '200':
+          description: ENROLLED, WAITLISTED (waitlistPosition is 1-based) or NOT_PRESENT
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegistrationStatus'
+        '400':
+          description: INVALID_REQUEST (blank or untrimmed learnerId)
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegistrationStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
     put:
       tags: [Enrollment]
       operationId: enroll
@@ -588,6 +622,25 @@ components:
         availableSeats:
           type: integer
           minimum: 0
+    RegistrationStatus:
+      type: object
+      required: [learnerId, state, waitlistPosition]
+      properties:
+        learnerId:
+          type: string
+        state:
+          type: string
+          description: INVALID_REQUEST appears only in the 400 response.
+          enum:
+            - ENROLLED
+            - WAITLISTED
+            - NOT_PRESENT
+            - INVALID_REQUEST
+        waitlistPosition:
+          type: integer
+          nullable: true
+          minimum: 1
+          description: 1-based; set for WAITLISTED only.
     Learner:
       type: object
       required: [learnerId, completedCourses]
