@@ -272,7 +272,7 @@ Not yet performed; to run after tests are green: `/code-review high`, `/simplify
 
 ## Entry 39: Readiness test flake
 - **Prompt (summary):** A CI run failed in `ReadinessPostgresHttpTest.aHangingStoreAnswers503WithinTheBound`; find the cause and fix it.
-- **AI response summary:** The timer also covered contract validation, whose first use loads the OpenAPI file; on a cold runner this took 3511 ms against a 3.5 s bound. The test now times only the HTTP exchange. In the same period a CodeQL run failed because Maven Central answered 429 while resolving a plugin; this is transient, and retry hardening is in progress (branch `task/CI-mutation`).
+- **AI response summary:** The timer also covered contract validation, whose first use loads the OpenAPI file; on a cold runner this took 3511 ms against a 3.5 s bound. The test now times only the HTTP exchange. In the same period a CodeQL run failed because Maven Central answered 429 while resolving a plugin, and attempt 1 of Release run 51778599332 failed at `gate / image` on a Maven Central 502 (jackson-dataformat-yaml); both are transient (the re-run passed that step), and resolver retry hardening is in progress (branch `task/CI-mutation`).
 - **Decision:** Accepted (merged, PR #53). The bound was not raised.
 - **Files:** `ReadinessPostgresHttpTest.java`.
 - **Verification (executed by CI):** checks on PR #53 passed.
@@ -282,11 +282,11 @@ Not yet performed; to run after tests are green: `/code-review high`, `/simplify
 - **AI response summary:** Removed the unused `/usr/bin/pebble` (Go stdlib v1.27.3, 5 HIGH CVEs) from the runtime image. The `passwd` and `login.defs` findings were hidden behind the GitHub Actions layer cache, which kept an old `apt-get upgrade` layer; `release.yml` now sets `no-cache-filters: runtime`.
 - **Decision:** Accepted (merged, PR #54).
 - **Files:** `Dockerfile`, `.github/workflows/release.yml`, `docs/cicd.md`.
-- **Verification (reported by the implementer, not re-run for this entry):** local Trivy scan from 7 HIGH findings to 0; the end-to-end suite passed. Checks on PR #54 passed; they do not include the release scan.
+- **Verification (reported by the implementer, not re-run for this entry):** local Trivy scan from 7 HIGH findings to 0; the end-to-end suite passed. Checks on PR #54 passed; they do not include the release scan. Release run 51778599332 attempt 2 on master (`e9aa1f3`): gate, publish and verify-published passed; the scan no longer reports the OS findings (pebble, passwd) but fails on new HIGH findings in Jackson 3.1.4 (`tools.jackson`, brought in by Flyway in H2-04), fixed on branch `task/fix-jackson3-cve`.
 
 ## Entry 41: Documentation sync after the 2026-12-25 merges
 - **Prompt (summary):** Bring the log, the handbook and stale documents up to date with `master` after PR #54, and record the owner decisions of 2026-12-25 (O2, O5, O6, O8, release 0.4.0). Docs only.
 - **AI response summary:** Added entries 37 to 40, updated progress, open gaps, owner actions and stale status text, and requoted test counts from one full run.
-- **Decision:** Edited. The brief attributed the CodeQL and Release failures to Maven Central 429/502; the logs show one CodeQL run failing on a 429 and the failed Release runs failing at the Trivy scan, so the text says that.
+- **Decision:** Edited. The brief attributed the CodeQL and Release failures to Maven Central 429/502; the logs show one CodeQL run failing on a 429, one Release attempt failing on a 502, and the other failed Release runs failing at the Trivy scan, so the text says that.
 - **Files:** `README.md`, `docs/*`.
 - **Verification (executed):** `docker compose --profile test run --rm tests` on `master` after PR #54: `Tests run: 647, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`; `testdb` stopped. No image build or end-to-end run (documentation only).
