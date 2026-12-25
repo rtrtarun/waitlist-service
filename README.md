@@ -22,7 +22,7 @@ Status (2026-12-13): the **domain core, HTTP API, PostgreSQL store, Docker packa
 > 5. [submission.md](docs/submission.md): acceptance criteria traced to tests, scope departures, and what is **not** built (section 7)
 > 6. Everything else.
 >
-> To run the tests (Docker only, no local JDK): copy `.env.example` to `.env`, set `POSTGRES_PASSWORD` and `AUTH_HMAC_SECRET` to your own values, then `docker compose --profile test run --rm tests` (623 tests expected). To run the API: `docker compose up -d --build`; the token and `curl` steps are in the quick start below.
+> To run the tests (Docker only, no local JDK): copy `.env.example` to `.env`, set `POSTGRES_PASSWORD`, `DB_APP_PASSWORD`, `DB_MIGRATOR_PASSWORD` and `AUTH_HMAC_SECRET` to your own values, then `docker compose --profile test run --rm tests` (623 tests expected). To run the API: `docker compose up -d --build`; the token and `curl` steps are in the quick start below.
 
 ---
 
@@ -179,7 +179,7 @@ Handlers in `http` only parse, call one service method and encode. All domain po
 git clone https://github.com/rtrtarun/waitlist-service.git
 cd waitlist-service
 cp .env.example .env
-# Edit .env: set POSTGRES_PASSWORD, and replace AUTH_HMAC_SECRET with a random secret of your own:
+# Edit .env: set POSTGRES_PASSWORD, DB_APP_PASSWORD and DB_MIGRATOR_PASSWORD, and replace AUTH_HMAC_SECRET with a random secret of your own:
 openssl rand -base64 48     # copy the output into AUTH_HMAC_SECRET
 ```
 
@@ -195,11 +195,13 @@ The service reads **environment variables** only. Docker Compose sets them from 
 | `CAPACITY` | `30` | Seats (must be at least 1) |
 | `PREREQUISITES` | none | Comma-separated course ids, for example `CS101,MATH101` |
 | `DATABASE_URL` | unset | JDBC URL. Unset means the in-memory store (state is lost on restart) |
-| `DB_USER`, `DB_PASSWORD` | `waitlist`, none | Database credentials |
+| `DB_USER`, `DB_PASSWORD` | `waitlist`, none | Database account of the connection pool. Needs DML only when the migrator is set |
+| `DB_MIGRATOR_USER`, `DB_MIGRATOR_PASSWORD` | none | Account for the start-up schema migration (DDL). Set both or neither: one alone stops the start-up. With neither, migrations run as `DB_USER` (a warning is logged), which then needs DDL rights |
 | `DB_POOL_SIZE` | `10` | HikariCP pool size |
 | `PORT` | `8080` | Listen port |
 | `BIND_ADDRESS` | loopback | Set to `0.0.0.0` in containers (the image does this) |
-| `POSTGRES_PASSWORD` | none | Compose only: password for the bundled PostgreSQL |
+| `POSTGRES_PASSWORD` | none | Compose only: password of the bundled PostgreSQL's bootstrap superuser, which the API does not use |
+| `DB_APP_PASSWORD`, `DB_MIGRATOR_PASSWORD` | none | Compose only: passwords of the roles `waitlist_app` (becomes `DB_PASSWORD`) and `waitlist_migrator` |
 | `AUTH_ISSUER` | none (required) | The exact `iss` the API accepts |
 | `AUTH_AUDIENCE` | none (required) | The `aud` the API accepts |
 | `AUTH_HMAC_SECRET` | none | Development: HS256 shared secret, at least 32 bytes. Set this **or** `AUTH_JWKS_URL`, never both. Compose requires it |
@@ -255,6 +257,21 @@ java -cp target/classes com.assessment.waitlist.cli.WaitlistDemoCli
 The Compose file publishes the API on `127.0.0.1:8080` only (loopback), so it is reachable from this machine and not from the network. **Warning: do not expose this dev-token setup beyond your machine** (no port forwarding, tunnels or `0.0.0.0` binding): anyone holding `AUTH_HMAC_SECRET` can mint an ADMIN token.
 
 Stop the stack with `docker compose down`. **Do not add `-v`** unless you mean to delete the database volume.
+
+#### Database roles
+
+Compose creates two roles besides the bootstrap superuser ([docker/postgres/roles.sql](docker/postgres/roles.sql)): `waitlist_migrator` owns the schema and runs Flyway at start-up, and `waitlist_app`, used by the connection pool, can only read and write rows (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, sequence use), including in tables added by later migrations. It cannot create, alter, drop or truncate anything, and cannot write Flyway's history table.
+
+PostgreSQL runs the role script only on an **empty** data volume. **To upgrade an existing `pgdata` volume** (the data is kept), add `DB_APP_PASSWORD` and `DB_MIGRATOR_PASSWORD` to `.env`, then:
+
+```bash
+docker compose stop api
+docker compose up -d --wait db      # recreates db with the new variables and script
+docker compose exec db sh /docker-entrypoint-initdb.d/10-roles.sh
+docker compose up -d --build
+```
+
+The script hands the existing tables to the migrator and grants the app role its rights. It is safe to run again, for example after changing either password in `.env` (repeat the four commands). On a database that Compose does not manage, run `roles.sql` as a superuser that owns the existing tables, with the four `roles.*` settings set in the session as `init-roles.sh` does.
 
 ---
 
@@ -413,7 +430,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 1. **Deprecated lists**: `GET /v1/offering` still returns both lists (deprecated); the waitlist is paged at `GET /v1/offering/waitlist` and counted at `GET /v1/offering/summary`. Removing the lists is an owner decision.
 2. **Coverage and mutation gates** (T-08) and **performance figures** (T-09).
 3. **Learner self-status** (S1-10, waits for owner decision O2).
-4. **After submission**: Flyway, idempotency keys, database least privilege.
+4. **After submission**: idempotency keys.
 
 **Known issues**
 
@@ -423,7 +440,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 - Promotion scans the waitlist linearly. One lock or row lock per offering serializes its operations: correct, but a hot offering is a single queue.
 - Learner ids may contain inner control characters (for example a newline). Logs are sanitized (control characters and quotes escaped); whether ids should reject them is owner decision O6.
 - A malformed URL escape such as `%zz` gets a plain-HTML 400 from the JDK server itself, before application code runs (an accepted exception; see security-design 5.5).
-- Migrations run at start-up with the application's database user, which therefore needs DDL rights. `updated_at` has a default only: nothing advances it on update.
+- Migrations run at start-up inside the API process, so the API's environment holds the migrator password as well as the app password: database least privilege limits a leaked app credential or an injection through the pool, not a compromised API container. `updated_at` has a default only: nothing advances it on update.
 
 ---
 

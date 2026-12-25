@@ -23,6 +23,12 @@ cd "$(dirname "$0")/.."
 readonly STACK=(e2edb e2eapi e2eapi2)
 readonly SERVICES=(e2e e2edb e2eapi e2eapi2)
 
+# The e2e database is empty on every run, so its two roles (H2-08) get throwaway passwords, never printed. They
+# override .env and reach only the containers this script starts.
+DB_APP_PASSWORD="$(openssl rand -hex 24)"
+DB_MIGRATOR_PASSWORD="$(openssl rand -hex 24)"
+export DB_APP_PASSWORD DB_MIGRATOR_PASSWORD
+
 compose() { docker compose --profile e2e "$@"; }
 say() { printf 'e2e: %s\n' "$*"; }
 

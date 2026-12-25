@@ -90,6 +90,38 @@ class AppConfigTest {
     }
 
     @Test
+    void migratorIsAbsentWhenNeitherVariableIsSetAndBlankCountsAsUnset() {
+        assertTrue(AppConfig.fromEnv(Map.of()).migrator().isEmpty());
+        assertTrue(AppConfig.fromEnv(Map.of("DB_MIGRATOR_USER", " ", "DB_MIGRATOR_PASSWORD", ""))
+                .migrator().isEmpty());
+    }
+
+    @Test
+    void migratorIsReadWhenBothVariablesAreSet() {
+        AppConfig c = AppConfig.fromEnv(Map.of("DB_USER", "app", "DB_PASSWORD", "a",
+                "DB_MIGRATOR_USER", "owner", "DB_MIGRATOR_PASSWORD", "m"));
+        assertEquals("app", c.dbUser());
+        assertEquals("a", c.dbPassword());
+        assertEquals(new AppConfig.Migrator("owner", "m"), c.migrator().orElseThrow());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"DB_MIGRATOR_USER, DB_MIGRATOR_PASSWORD", "DB_MIGRATOR_PASSWORD, DB_MIGRATOR_USER"})
+    void halfAMigratorSettingFailsNamingTheMissingVariableButNoValue(String set, String missing) {
+        Map<String, String> env = Map.of(set, BAD);
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> AppConfig.fromEnv(env));
+        assertTrue(e.getMessage().startsWith("Invalid configuration: " + missing + " is not set"), e.getMessage());
+        assertFalse(e.getMessage().contains(BAD), "message leaks the value");
+    }
+
+    @Test
+    void toStringDoesNotLeakTheMigratorCredentials() {
+        AppConfig c = AppConfig.fromEnv(Map.of("DB_MIGRATOR_USER", BAD, "DB_MIGRATOR_PASSWORD", BAD));
+        assertFalse(c.toString().contains(BAD));
+        assertFalse(c.migrator().orElseThrow().toString().contains(BAD));
+    }
+
+    @Test
     void toStringDoesNotLeakPasswordOrUrl() {
         AppConfig c = AppConfig.fromEnv(Map.of("DB_PASSWORD", BAD, "DATABASE_URL", "jdbc:postgresql://h/" + BAD));
         assertFalse(c.toString().contains(BAD));

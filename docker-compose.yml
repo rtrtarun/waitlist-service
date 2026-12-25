@@ -5,10 +5,16 @@ services:
       POSTGRES_DB: waitlist
       POSTGRES_USER: waitlist
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (see .env.example)}
+      # Read by docker/postgres/init-roles.sh: the DML-only app role and the migrator role (H2-08).
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env (see .env.example)}
+      DB_MIGRATOR_PASSWORD: ${DB_MIGRATOR_PASSWORD:?set DB_MIGRATOR_PASSWORD in .env (see .env.example)}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+      - ./docker/postgres/roles.sql:/opt/waitlist/roles.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U waitlist -d waitlist"]
+      # Over TCP: the temporary server that runs the init scripts listens on the socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U waitlist -d waitlist"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -20,8 +26,11 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: jdbc:postgresql://db:5432/waitlist
-      DB_USER: waitlist
-      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      # The pool uses the DML-only role; only the start-up migration uses the migrator (H2-08).
+      DB_USER: waitlist_app
+      DB_PASSWORD: ${DB_APP_PASSWORD}
+      DB_MIGRATOR_USER: waitlist_migrator
+      DB_MIGRATOR_PASSWORD: ${DB_MIGRATOR_PASSWORD}
       OFFERING_ID: ${OFFERING_ID:-CS201}
       CAPACITY: ${CAPACITY:-30}
       PREREQUISITES: ${PREREQUISITES:-CS101}
@@ -96,11 +105,17 @@ services:
       POSTGRES_DB: waitlist
       POSTGRES_USER: waitlist
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (see .env.example)}
+      # Read by docker/postgres/init-roles.sh: the DML-only app role and the migrator role (H2-08).
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env (see .env.example)}
+      DB_MIGRATOR_PASSWORD: ${DB_MIGRATOR_PASSWORD:?set DB_MIGRATOR_PASSWORD in .env (see .env.example)}
     tmpfs:
       - /var/lib/postgresql/data
+    volumes:
+      - ./docker/postgres/init-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+      - ./docker/postgres/roles.sql:/opt/waitlist/roles.sql:ro
     networks: [e2e]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U waitlist -d waitlist"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U waitlist -d waitlist"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -114,8 +129,10 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: jdbc:postgresql://e2edb:5432/waitlist
-      DB_USER: waitlist
-      DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (see .env.example)}
+      DB_USER: waitlist_app
+      DB_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env (see .env.example)}
+      DB_MIGRATOR_USER: waitlist_migrator
+      DB_MIGRATOR_PASSWORD: ${DB_MIGRATOR_PASSWORD:?set DB_MIGRATOR_PASSWORD in .env (see .env.example)}
       OFFERING_ID: E2E101
       CAPACITY: "3"
       PREREQUISITES: CS101

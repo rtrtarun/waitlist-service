@@ -20,8 +20,17 @@ record AppConfig(
         Optional<String> databaseUrl,
         String dbUser,
         String dbPassword,
-        int dbPoolSize
+        int dbPoolSize,
+        Optional<Migrator> migrator
 ) {
+    /** The account for the start-up migration (DDL). Absent: the migration runs as DB_USER. */
+    record Migrator(String user, String password) {
+        @Override
+        public String toString() {
+            return "Migrator[redacted]";
+        }
+    }
+
     static AppConfig fromEnv(Map<String, String> env) {
         int port = intVar(env, "PORT", "8080");
         if (port < 0 || port > 65535) {
@@ -54,7 +63,22 @@ record AppConfig(
             throw invalid("DB_POOL_SIZE");
         }
         return new AppConfig(port, address, offering, databaseUrl,
-                get(env, "DB_USER", "waitlist"), get(env, "DB_PASSWORD", ""), poolSize);
+                get(env, "DB_USER", "waitlist"), get(env, "DB_PASSWORD", ""), poolSize, migrator(env));
+    }
+
+    /** Both variables or neither: half a setting must not silently fall back to DB_USER. */
+    private static Optional<Migrator> migrator(Map<String, String> env) {
+        String user = get(env, "DB_MIGRATOR_USER", "");
+        String password = get(env, "DB_MIGRATOR_PASSWORD", "");
+        if (user.isEmpty() && password.isEmpty()) {
+            return Optional.empty();
+        }
+        if (user.isEmpty() || password.isEmpty()) {
+            String missing = user.isEmpty() ? "DB_MIGRATOR_USER" : "DB_MIGRATOR_PASSWORD";
+            throw new IllegalArgumentException("Invalid configuration: " + missing
+                    + " is not set (set DB_MIGRATOR_USER and DB_MIGRATOR_PASSWORD together, or neither).");
+        }
+        return Optional.of(new Migrator(user, password));
     }
 
     /** The password and URL are never printed. */
