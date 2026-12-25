@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       mutation:
-        description: Run mutation testing (PIT). A no-op until T-08 adds the mutation profile.
+        description: Run mutation testing (PIT, the Maven mutation profile). Takes several minutes.
         type: boolean
         default: false
 
@@ -253,13 +253,32 @@ jobs:
           export AUTH_ISSUER=waitlist-e2e AUTH_AUDIENCE=waitlist-api
           bash scripts/e2e.sh
 
-  # On demand only (docs/cicd.md section 3). T-08 replaces the notice with the
-  # PIT run of the mutation profile.
+  # On demand only (docs/cicd.md section 3, docs/test-strategy.md 6.8): the PIT
+  # run of the mutation profile, gated at the threshold set in pom.xml. No
+  # PostgreSQL: the profile runs the in-memory and unit tests only.
   mutation:
     name: mutation
     if: ${{ inputs.mutation }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 30
     steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
       - name: Mutation testing
-        run: echo "::notice::Mutation testing (PIT) is added by T-08; nothing to run yet."
+        run: mvn -B --no-transfer-progress -Pmutation test-compile org.pitest:pitest-maven:mutationCoverage
+
+      # Also on a missed threshold: the report lists the surviving mutants.
+      - name: Upload PIT report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pit-reports
+          path: target/pit-reports
+          retention-days: 7
+          if-no-files-found: ignore
