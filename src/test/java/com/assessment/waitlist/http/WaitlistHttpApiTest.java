@@ -569,6 +569,9 @@ class WaitlistHttpApiTest {
             assertEquals(adminType, contentType(admin));
             String bodyPart = read ? adminBodyPart.replace("\"status\"", "\"state\"") : adminBodyPart;
             assertTrue(admin.body().contains(bodyPart), admin.body());
+            if (read && adminStatus == 404) {
+                assertTrue(admin.body().contains("\"state\":\"NOT_PRESENT\""), admin.body());
+            }
         }
     }
 
@@ -620,6 +623,15 @@ class WaitlistHttpApiTest {
 
     @Test
     void deniedNewlineTargetProducesOneLogLine() throws Exception {
+        assertDeniedNewlineTargetLogsOneLine("PUT");
+    }
+
+    @Test
+    void deniedNewlineTargetOfAStatusReadProducesOneLogLine() throws Exception {
+        assertDeniedNewlineTargetLogsOneLine("GET");
+    }
+
+    private void assertDeniedNewlineTargetLogsOneLine(String method) throws Exception {
         java.util.logging.Logger jul = java.util.logging.Logger.getLogger(
                 com.assessment.waitlist.security.SecuredWaitlistService.class.getName());
         java.util.List<String> lines = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -634,7 +646,7 @@ class WaitlistHttpApiTest {
         jul.setLevel(java.util.logging.Level.ALL);
         jul.addHandler(capture);
         try {
-            assert403(asTemplate(learnerA, "PUT", "/v1/offering/enrollments/a%0Ab", ENROLL));
+            assert403(asTemplate(learnerA, method, "/v1/offering/enrollments/a%0Ab", ENROLL));
         } finally {
             jul.removeHandler(capture);
             jul.setLevel(previous);
