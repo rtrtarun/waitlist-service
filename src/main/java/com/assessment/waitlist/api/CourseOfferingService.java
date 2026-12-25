@@ -4,6 +4,7 @@ import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.EnrollResult;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.RegistrationStatus;
 import com.assessment.waitlist.model.WaitlistPage;
 
 /**
@@ -45,4 +46,14 @@ public interface CourseOfferingService {
 
     /** Returns the counts of the offering, without any learner id (H2-01). Read-only, under the same lock as the snapshot. */
     OfferingSummary getSummary();
+
+    /**
+     * Returns one learner's own standing (security-design 13): enrolled, waitlisted with the 1-based position, or not
+     * present. Read-only, under the same lock (in-memory) or offering row lock (PostgreSQL) as {@link #getSnapshot()}.
+     * The learner directory is not consulted.
+     *
+     * @return state {@code ENROLLED}, {@code WAITLISTED}, {@code NOT_PRESENT}, or {@code INVALID_REQUEST} (nothing
+     *         read; checked before any lock or query) for a null, blank or untrimmed id
+     */
+    RegistrationStatus statusOf(String learnerId);
 }

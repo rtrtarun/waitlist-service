@@ -1,6 +1,6 @@
 # Architecture Document: Course Offering Waitlist Service
 
-Status: implemented and verified. Core, HTTP, PostgreSQL, Docker and the authentication and authorization layer (S1-01 to S1-09) are built, with the readiness probe (H2-02), the paginated waitlist and counts-only summary (H2-01) and test layers T-01 to T-06; 623 automated tests pass in Docker (`Failures: 0, Errors: 0, Skipped: 0`, including the PostgreSQL suites), measured on 2026-12-13. Not built: S1-10 self-status (owner action O2), coverage and mutation gates (T-08), and the remaining H2 hardening tasks.
+Status: implemented and verified. Core, HTTP, PostgreSQL, Docker and the authentication and authorization layer (S1-01 to S1-09) are built, with the readiness probe (H2-02), the paginated waitlist and counts-only summary (H2-01) and test layers T-01 to T-06; 623 automated tests pass in Docker (`Failures: 0, Errors: 0, Skipped: 0`, including the PostgreSQL suites), measured on 2026-12-13. Not built: coverage and mutation gates (T-08), and the remaining H2 hardening tasks.
 
 ## Table of Contents
 1. [Purpose and Scope](#1-purpose-and-scope)
@@ -32,7 +32,7 @@ Status: implemented and verified. Core, HTTP, PostgreSQL, Docker and the authent
 ## 1. Purpose and Scope
 This document is the single architectural reference for the course waitlist service: what it does, how it is built, how its parts fit together, and what is deliberately left out. It covers one course offering's enrollment, drop and FIFO waitlist promotion, exposed as an HTTP API backed by PostgreSQL (or an in-memory store), and packaged as a Docker image.
 
-Out of scope: course catalog, multiple offerings or terms, payments, token issuing or login (an identity provider does that; `DevTokenCli` mints development tokens only), frontend, notifications, configurable policy engines. Authentication (bearer JWT) and authorization (RBAC + ownership) are in scope and implemented as designed in [security-design.md](security-design.md) (tasks S1-01 to S1-07; the S1-08 review fixes and S1-10 are tracked in [implementation/README.md](implementation/README.md)).
+Out of scope: course catalog, multiple offerings or terms, payments, token issuing or login (an identity provider does that; `DevTokenCli` mints development tokens only), frontend, notifications, configurable policy engines. Authentication (bearer JWT) and authorization (RBAC + ownership) are in scope and implemented as designed in [security-design.md](security-design.md) (tasks S1-01 to S1-07; the S1-08 review fixes and S1-10 self-status are tracked in [implementation/README.md](implementation/README.md)).
 
 ## 2. Source Documents and References
 | Document | Role |
@@ -294,8 +294,8 @@ Ordering columns: `queue_seq` (assigned on join, never changes: waitlist order) 
 | High | Re-promotion trigger when a skipped learner regains eligibility while a seat is open | Closes the documented passive re-qualification gap |
 | Medium | Multiple offerings (`/v1/offerings/{id}/...`) | Schema already keys by `offering_id` |
 | Medium | Outbox table + notifications on promotion | At-least-once delivery without dual writes |
-| Medium | Learner self-status endpoint (owner action O2, task S1-10) | A learner can learn their waitlist position today only from the enroll or drop response |
 | Medium | Lock-wait and promotion-latency metrics (counts, request latency and pool metrics are done, H2-03) | Operability |
+| Low | Status read takes the exclusive offering row lock on PostgreSQL; consider a single-statement read or `FOR SHARE` | Status polling queues with writers (S1-10) |
 | Low | Indexed waitlist position | O(W) position lookups (paginated reads are done, H2-01) |
 
 ## 14. Architecture Delta Summary
@@ -427,6 +427,7 @@ Every route except the three public ones needs `Authorization: Bearer <token>`. 
 
 | Method and path | Purpose | Who may call | Success | Key errors |
 |---|---|---|---|---|
+| `GET /v1/offering/enrollments/{learnerId}` | Own status: `ENROLLED`, `WAITLISTED` with position, or `NOT_PRESENT` (S1-10) | LEARNER (own id only), REGISTRAR, ADMIN | 200 | 400, 401, 403 |
 | `PUT /v1/offering/enrollments/{learnerId}` | Enroll or join waitlist | LEARNER (own id only), REGISTRAR, ADMIN | 201 / 202 | 400, 401, 403, 404, 409, 422 |
 | `DELETE /v1/offering/enrollments/{learnerId}` | Drop (promotes) or leave waitlist | LEARNER (own id only), REGISTRAR, ADMIN | 200 | 400, 401, 403, 404 |
 | `GET /v1/offering` | Snapshot (lists other learners' ids; both lists deprecated) | REGISTRAR, ADMIN | 200 | 401, 403 |
@@ -483,7 +484,7 @@ curl localhost:8080/v1/offering                                 -H "Authorizatio
 | PostgreSQL (F9) | Done | 20 shared tests plus 10 persistence tests against postgres:16 (restart, drift, migration, two-instance bursts, outage, backstop) |
 | Docker (F10) | Done | Image builds (`docker compose build api`); compose stack and containerized tests green; CI builds the image and smoke-tests it |
 | Authentication / RBAC (F12) | Done (S1-01 to S1-09) | 256 security unit tests, HTTP tests for every role, ordering and path-segment case. Open: production identity provider (O1). S1-08 review: no Critical findings, fixes merged |
-| Learner self-status (S1-10) | Not started | Waits for owner action O2 |
+| Learner self-status (S1-10) | Done | Owner action O2 approved 2026-12-25 |
 | Architecture rules | Done (T-06) | 14 architecture tests (layering, logging and observability rules) |
 | Paginated waitlist and summary | Done (H2-01) | Keyset on `queue_seq` (PostgreSQL), stable join numbers (in-memory) |
 | End-to-end suite on the built image | Done (T-07) | `scripts/e2e.sh`: two API containers, one database, a restart; 13 tests |

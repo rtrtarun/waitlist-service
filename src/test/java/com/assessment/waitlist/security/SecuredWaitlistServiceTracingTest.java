@@ -75,6 +75,15 @@ class SecuredWaitlistServiceTracingTest {
     }
 
     @Test
+    void aStatusReadIsOneSpanWithTheStateAsOutcome() {
+        secured.status(LEARNER, SECRET_ID);
+        assertEquals((attrs("STATUS", "NOT_PRESENT")).asMap(), only().getAttributes().asMap());
+        assertEquals("SecuredWaitlistService.STATUS", only().getName());
+        assertEquals(StatusCode.UNSET, only().getStatus().getStatusCode());
+        assertFalse(t.everything().contains(SECRET_ID), t.everything());
+    }
+
+    @Test
     void aDenialIsOneSpanNamingTheMissingPermissionAndNothingElse() {
         assertThrows(AccessDeniedException.class, () -> secured.enroll(LEARNER, "other-0815-secret"));
         SpanData s = only();

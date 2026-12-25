@@ -214,8 +214,8 @@ class WaitlistHttpApiTest {
 
         HttpResponse<String> post = callUndocumented("validation.request.operation.notAllowed", "POST", "/v1/offering/enrollments/s1");
         assertEquals(405, post.statusCode());
-        assertEquals("PUT, DELETE", post.headers().firstValue("Allow").orElse(null));
-        assertProblem(post, 405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Allowed: PUT, DELETE");
+        assertEquals("GET, PUT, DELETE", post.headers().firstValue("Allow").orElse(null));
+        assertProblem(post, 405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Allowed: GET, PUT, DELETE");
 
         HttpResponse<String> del = callUndocumented("validation.request.operation.notAllowed", "DELETE", "/v1/offering");
         assertEquals("GET", del.headers().firstValue("Allow").orElse(null));
@@ -289,7 +289,7 @@ class WaitlistHttpApiTest {
     @Test
     void protectedRoutesWithoutTokenAre401WithChallenge() throws Exception {
         for (String[] r : new String[][] {{"GET", "/v1/offering"}, {"PUT", "/v1/offering/enrollments/s1"},
-                {"DELETE", "/v1/offering/enrollments/s1"}, {"PUT", "/v1/learners/a"}}) {
+                {"GET", "/v1/offering/enrollments/s1"}, {"DELETE", "/v1/offering/enrollments/s1"}, {"PUT", "/v1/learners/a"}}) {
             assert401(conforming(null, r[0], r[1]), UNAUTH);
         }
     }
@@ -447,6 +447,7 @@ class WaitlistHttpApiTest {
         String unknownOnly = HttpTestAuth.token("a", "SUPERUSER", "teacher");
         for (String token : new String[] {none, unknownOnly}) {
             assert403(conforming(token, "GET", "/v1/offering"));
+            assert403(conforming(token, "GET", "/v1/offering/enrollments/a"));
             assert403(conforming(token, "PUT", "/v1/offering/enrollments/a"));
             assert403(conforming(token, "DELETE", "/v1/offering/enrollments/a"));
             assert403(conforming(token, "PUT", "/v1/learners/a"));
@@ -501,7 +502,7 @@ class WaitlistHttpApiTest {
         assert401(noToken, UNAUTH);
         HttpResponse<String> withToken = sendAs(learnerA, "POST", "/v1/offering/enrollments/s1");
         assertEquals(405, withToken.statusCode());
-        assertEquals("PUT, DELETE", withToken.headers().firstValue("Allow").orElse(null));
+        assertEquals("GET, PUT, DELETE", withToken.headers().firstValue("Allow").orElse(null));
         // A learner gets 403 for a blank-ish id (not their own id); an admin gets the domain 400.
         assert403(conforming(learnerA, "PUT", "/v1/offering/enrollments/%20s1%20"));
         HttpResponse<String> admin = conforming(adminToken, "PUT", "/v1/offering/enrollments/%20s1%20");
@@ -512,17 +513,65 @@ class WaitlistHttpApiTest {
         assert403(conforming(learnerA, "PUT", "/v1/offering/enrollments/ghost"));
     }
 
+    // ---- Own status (security-design 13) ----
+
+    private static String statusBody(String id, String state, Integer position) {
+        return "{\"learnerId\":\"" + id + "\",\"state\":\"" + state + "\",\"waitlistPosition\":" + position + "}";
+    }
+
+    @Test
+    void learnerReadsOwnStatusThroughEveryStateWithoutSeeingOtherIds() throws Exception {
+        learner("a", "CS101");
+        learner("b", "CS101");
+        learner("c", "CS101");
+        String path = "/v1/offering/enrollments/a";
+        HttpResponse<String> absent = conforming(learnerA, "GET", path);
+        assertEquals(200, absent.statusCode());
+        assertEquals(statusBody("a", "NOT_PRESENT", null), absent.body());
+
+        assertEquals(201, call("PUT", "/v1/offering/enrollments/b").statusCode());
+        assertEquals(201, call("PUT", "/v1/offering/enrollments/c").statusCode());
+        assertEquals(202, conforming(learnerA, "PUT", path).statusCode());
+        assertEquals(statusBody("a", "WAITLISTED", 1), conforming(learnerA, "GET", path).body());
+
+        assertEquals(200, call("DELETE", "/v1/offering/enrollments/b").statusCode());
+        assertEquals(statusBody("a", "ENROLLED", null), conforming(learnerA, "GET", path).body());
+        assertEquals(statusBody("a", "ENROLLED", null), conforming(registrar, "GET", path).body());
+
+        assertEquals(200, conforming(learnerA, "DELETE", path).statusCode());
+        assertEquals(statusBody("a", "NOT_PRESENT", null), conforming(learnerA, "GET", path).body());
+    }
+
+    @Test
+    void learnerCannotReadAnotherStatusAndUnknownIdsLookTheSameToStaff() throws Exception {
+        learner("b", "CS101");
+        assertEquals(201, call("PUT", "/v1/offering/enrollments/b").statusCode());
+        for (String other : new String[] {"b", "ghost", "A", "b?sub=b&learnerId=a"}) {
+            assert403(conforming(learnerA, "GET", "/v1/offering/enrollments/" + other));
+        }
+        assert401(conforming(null, "GET", "/v1/offering/enrollments/b"), UNAUTH);
+        HttpResponse<String> ghost = conforming(adminToken, "GET", "/v1/offering/enrollments/ghost");
+        assertEquals(200, ghost.statusCode());
+        assertEquals(statusBody("ghost", "NOT_PRESENT", null), ghost.body());
+    }
+
     // ---- Path-segment edge cases (security-design 5.5 table) ----
 
     private void edgeRow(String segment, int adminStatus, String adminBodyPart, String adminType) throws Exception {
         String path = "/v1/offering/enrollments/" + segment;
-        for (String method : new String[] {"PUT", "DELETE"}) {
+        for (String method : new String[] {"GET", "PUT", "DELETE"}) {
             assert401(asTemplate(null, method, path, ENROLL), UNAUTH);
             assert403(asTemplate(learnerA, method, path, ENROLL));
             HttpResponse<String> admin = asTemplate(adminToken, method, path, ENROLL);
-            assertEquals(adminStatus, admin.statusCode(), method + " " + path);
+            // The read (security-design 13) answers 200 NOT_PRESENT where the mutations answer 404, and says "state".
+            boolean read = method.equals("GET");
+            assertEquals(read && adminStatus == 404 ? 200 : adminStatus, admin.statusCode(), method + " " + path);
             assertEquals(adminType, contentType(admin));
-            assertTrue(admin.body().contains(adminBodyPart), admin.body());
+            String bodyPart = read ? adminBodyPart.replace("\"status\"", "\"state\"") : adminBodyPart;
+            assertTrue(admin.body().contains(bodyPart), admin.body());
+            if (read && adminStatus == 404) {
+                assertTrue(admin.body().contains("\"state\":\"NOT_PRESENT\""), admin.body());
+            }
         }
     }
 
@@ -574,6 +623,15 @@ class WaitlistHttpApiTest {
 
     @Test
     void deniedNewlineTargetProducesOneLogLine() throws Exception {
+        assertDeniedNewlineTargetLogsOneLine("PUT");
+    }
+
+    @Test
+    void deniedNewlineTargetOfAStatusReadProducesOneLogLine() throws Exception {
+        assertDeniedNewlineTargetLogsOneLine("GET");
+    }
+
+    private void assertDeniedNewlineTargetLogsOneLine(String method) throws Exception {
         java.util.logging.Logger jul = java.util.logging.Logger.getLogger(
                 com.assessment.waitlist.security.SecuredWaitlistService.class.getName());
         java.util.List<String> lines = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -588,7 +646,7 @@ class WaitlistHttpApiTest {
         jul.setLevel(java.util.logging.Level.ALL);
         jul.addHandler(capture);
         try {
-            assert403(asTemplate(learnerA, "PUT", "/v1/offering/enrollments/a%0Ab", ENROLL));
+            assert403(asTemplate(learnerA, method, "/v1/offering/enrollments/a%0Ab", ENROLL));
         } finally {
             jul.removeHandler(capture);
             jul.setLevel(previous);
@@ -674,7 +732,8 @@ class WaitlistHttpApiTest {
             boolean ok = switch (operation) {
                 case "GET /v1/offering", "GET /v1/offering/waitlist", "GET /v1/offering/summary" ->
                         com.assessment.waitlist.security.AccessPolicy.canViewOffering(p);
-                case "PUT /v1/offering/enrollments/{learnerId}", "DELETE /v1/offering/enrollments/{learnerId}" ->
+                case "GET /v1/offering/enrollments/{learnerId}", "PUT /v1/offering/enrollments/{learnerId}",
+                        "DELETE /v1/offering/enrollments/{learnerId}" ->
                         com.assessment.waitlist.security.AccessPolicy.canActOnEnrollment(p, "me");
                 case "PUT /v1/learners/{learnerId}" -> com.assessment.waitlist.security.AccessPolicy.canManageLearners(p);
                 default -> throw new AssertionError("no access rule known for " + operation);
@@ -714,9 +773,9 @@ class WaitlistHttpApiTest {
     }
 
     @Test
-    void learnerOwnIdOnlyIsDocumentedOnEnrollAndDrop() {
+    void learnerOwnIdOnlyIsDocumentedOnStatusEnrollAndDrop() {
         var ops = specOperations();
-        for (String key : new String[] {"PUT /v1/offering/enrollments/{learnerId}", "DELETE /v1/offering/enrollments/{learnerId}"}) {
+        for (String key : new String[] {"GET /v1/offering/enrollments/{learnerId}", "PUT /v1/offering/enrollments/{learnerId}", "DELETE /v1/offering/enrollments/{learnerId}"}) {
             assertTrue(ops.get(key).getDescription().contains("LEARNER (own learnerId only; any other id is 403)"), key);
             var learner = new com.assessment.waitlist.security.Principal("me", Set.of(com.assessment.waitlist.security.Role.LEARNER));
             assertFalse(com.assessment.waitlist.security.AccessPolicy.canActOnEnrollment(learner, "someone-else"));
