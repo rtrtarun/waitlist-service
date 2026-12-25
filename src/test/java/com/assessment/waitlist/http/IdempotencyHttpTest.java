@@ -137,11 +137,39 @@ class IdempotencyHttpTest {
     }
 
     @Test
+    void theStatusRouteIgnoresTheKeyAndAlwaysReadsTheCurrentState() throws Exception {
+        String path = "/v1/offering/enrollments/a";
+        String before = call(200, admin, "GET", path, "k1").body();
+        call(201, admin, "PUT", path, "k1");
+
+        assertTrue(!before.equals(call(200, admin, "GET", path, "k1").body()), "a GET is never replayed");
+        assertEquals(200, send(admin, "GET", path, "has space").statusCode(), "nor is its header checked");
+    }
+
+    @Test
     void withoutAKeyNothingChanges() throws Exception {
         call(201, admin, "PUT", "/v1/offering/enrollments/a");
         call(409, admin, "PUT", "/v1/offering/enrollments/a");
         call(200, admin, "DELETE", "/v1/offering/enrollments/a");
         call(404, admin, "DELETE", "/v1/offering/enrollments/a");
+    }
+
+    @Test
+    void permissionIsCheckedBeforeTheKey() throws Exception {
+        String learner = HttpTestAuth.token("b", "LEARNER");
+        for (String[] keys : new String[][] {{"has space"}, {""}, {"k1", "k2"}}) {
+            for (String method : new String[] {"PUT", "DELETE"}) {
+                assertEquals(403, send(learner, method, "/v1/offering/enrollments/a", keys).statusCode());
+                assertEquals(401, send("not-a-token", method, "/v1/offering/enrollments/a", keys).statusCode());
+                assertEquals(401, client.send(HttpRequest
+                        .newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/offering/enrollments/a"))
+                        .method(method, HttpRequest.BodyPublishers.noBody())
+                        .header("Idempotency-Key", keys[0])
+                        .build(), HttpResponse.BodyHandlers.discarding()).statusCode());
+            }
+        }
+        assertEquals(400, send(learner, "PUT", "/v1/offering/enrollments/b", "has space").statusCode());
+        assertEquals(List.of(), service.getSnapshot().enrolledIds());
     }
 
     @Test

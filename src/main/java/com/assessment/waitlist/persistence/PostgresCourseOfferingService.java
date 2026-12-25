@@ -13,6 +13,8 @@ import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
 import com.assessment.waitlist.model.StoredResponse;
+import com.assessment.waitlist.model.RegistrationState;
+import com.assessment.waitlist.model.RegistrationStatus;
 import com.assessment.waitlist.model.WaitlistPage;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -133,6 +135,28 @@ public final class PostgresCourseOfferingService implements IdempotentOfferingSe
     public OfferingSummary getSummary() {
         return inTransaction("getSummary", c -> new OfferingSummary(config.offeringId(), config.capacity(),
                 count(c, "ENROLLED"), count(c, "WAITLISTED")));
+    }
+
+    /**
+     * At most two indexed reads on one connection, under the offering row lock like every operation, so the state and
+     * the position come from the same moment.
+     */
+    @Override
+    public RegistrationStatus statusOf(String learnerId) {
+        if (!isValidId(learnerId)) {
+            return new RegistrationStatus(learnerId, RegistrationState.INVALID_REQUEST, Optional.empty());
+        }
+        return inTransaction("statusOf", c -> {
+            Optional<String> state = stateOf(c, learnerId);
+            if (state.isEmpty()) {
+                return new RegistrationStatus(learnerId, RegistrationState.NOT_PRESENT, Optional.empty());
+            }
+            if (state.get().equals("ENROLLED")) {
+                return new RegistrationStatus(learnerId, RegistrationState.ENROLLED, Optional.empty());
+            }
+            return new RegistrationStatus(learnerId, RegistrationState.WAITLISTED,
+                    Optional.of(waitlistPosition(c, learnerId)));
+        });
     }
 
     /** Runs {@code SELECT 1} with a 2 s overall bound. Any failure or timeout is "not ready"; the cause is not exposed. */

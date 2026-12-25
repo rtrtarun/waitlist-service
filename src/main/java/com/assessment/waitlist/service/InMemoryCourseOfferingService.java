@@ -14,6 +14,8 @@ import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
 import com.assessment.waitlist.model.StoredResponse;
+import com.assessment.waitlist.model.RegistrationState;
+import com.assessment.waitlist.model.RegistrationStatus;
 import com.assessment.waitlist.model.WaitlistPage;
 import java.time.Clock;
 import java.time.Instant;
@@ -60,9 +62,16 @@ public class InMemoryCourseOfferingService implements IdempotentOfferingService,
     /** Expired entries dropped per keyed request: bounded work under the lock. */
     private static final int PURGE_BATCH = 100;
 
-    /** Stored responses by scope digest (H2-07), oldest first; guarded by lock. */
+    /** Cap on stored responses when none is configured. */
+    public static final int DEFAULT_MAX_STORED_RESPONSES = 10_000;
+
+    /**
+     * Stored responses by scope digest (H2-07), oldest first; guarded by lock. At most {@code maxStored}: the oldest
+     * is evicted first, and an evicted key behaves like one never used.
+     */
     private final Map<String, Stored> stored = new LinkedHashMap<>();
     private final Clock clock;
+    private final int maxStored;
 
     private record Stored(String requestHash, StoredResponse response, Instant storedAt) {
         boolean isLive(Instant now) {
@@ -71,11 +80,16 @@ public class InMemoryCourseOfferingService implements IdempotentOfferingService,
     }
 
     public InMemoryCourseOfferingService(OfferingConfig config, LearnerDirectory learnerDirectory) {
-        this(config, learnerDirectory, Clock.systemUTC());
+        this(config, learnerDirectory, Clock.systemUTC(), DEFAULT_MAX_STORED_RESPONSES);
     }
 
-    /** {@code clock} only times the expiry of stored responses. */
-    public InMemoryCourseOfferingService(OfferingConfig config, LearnerDirectory learnerDirectory, Clock clock) {
+    /** {@code clock} only times the expiry of stored responses; {@code maxStored} (at least 1) caps their number. */
+    public InMemoryCourseOfferingService(OfferingConfig config, LearnerDirectory learnerDirectory, Clock clock,
+                                         int maxStored) {
+        if (maxStored < 1) {
+            throw new IllegalArgumentException("maxStored must be at least 1");
+        }
+        this.maxStored = maxStored;
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.learnerDirectory = Objects.requireNonNull(learnerDirectory, "learnerDirectory must not be null");
@@ -207,6 +221,11 @@ public class InMemoryCourseOfferingService implements IdempotentOfferingService,
         StoredResponse response = encoder.apply(result);
         stored.remove(context.scopeHash()); // re-insert at the young end
         stored.put(context.scopeHash(), new Stored(context.requestHash(), response, now));
+        if (stored.size() > maxStored) {
+            Iterator<Stored> eldest = stored.values().iterator();
+            eldest.next();
+            eldest.remove();
+        }
         return new IdempotentOutcome.Executed<>(result, response);
     }
 
@@ -265,6 +284,26 @@ public class InMemoryCourseOfferingService implements IdempotentOfferingService,
         lock.lock();
         try {
             return new OfferingSummary(config.offeringId(), config.capacity(), enrolled.size(), waitlist.size());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public RegistrationStatus statusOf(String learnerId) {
+        if (!isValidId(learnerId)) {
+            return new RegistrationStatus(learnerId, RegistrationState.INVALID_REQUEST, Optional.empty());
+        }
+        lock.lock();
+        try {
+            if (enrolled.contains(learnerId)) {
+                return new RegistrationStatus(learnerId, RegistrationState.ENROLLED, Optional.empty());
+            }
+            if (waitlist.contains(learnerId)) {
+                return new RegistrationStatus(learnerId, RegistrationState.WAITLISTED,
+                        Optional.of(positionOf(learnerId)));
+            }
+            return new RegistrationStatus(learnerId, RegistrationState.NOT_PRESENT, Optional.empty());
         } finally {
             lock.unlock();
         }

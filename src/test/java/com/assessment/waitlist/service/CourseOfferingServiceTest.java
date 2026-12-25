@@ -16,6 +16,8 @@ import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.RegistrationState;
+import com.assessment.waitlist.model.RegistrationStatus;
 import com.assessment.waitlist.model.WaitlistPage;
 import com.assessment.waitlist.model.WaitlistPageStatus;
 import java.util.ArrayList;
@@ -303,6 +305,94 @@ public abstract class CourseOfferingServiceTest {
         assertEquals(DropStatus.NOT_ENROLLED, service.drop("s1").status());
         assertEquals(DropStatus.NOT_ENROLLED, service.drop("never-seen").status());
         assertEquals(afterFirst, service.getSnapshot());
+    }
+
+    // ---- own status (S1-10) ----
+
+    private static RegistrationStatus status(String id, RegistrationState state) {
+        return new RegistrationStatus(id, state, Optional.empty());
+    }
+
+    private static RegistrationStatus waitlisted(String id, int position) {
+        return new RegistrationStatus(id, RegistrationState.WAITLISTED, Optional.of(position));
+    }
+
+    @Test
+    void statusReportsEnrolledWaitlistedPositionAndNotPresent() {
+        eligible("s1", "s2", "s3", "s4");
+        for (String id : new String[] {"s1", "s2", "s3", "s4"}) {
+            service.enroll(id);
+        }
+        assertEquals(status("s1", RegistrationState.ENROLLED), service.statusOf("s1"));
+        assertEquals(waitlisted("s3", 1), service.statusOf("s3"));
+        assertEquals(waitlisted("s4", 2), service.statusOf("s4"));
+        assertEquals(status("ghost", RegistrationState.NOT_PRESENT), service.statusOf("ghost"));
+
+        service.drop("s1"); // s3 is promoted, s4 moves up
+        assertEquals(status("s1", RegistrationState.NOT_PRESENT), service.statusOf("s1"));
+        assertEquals(status("s3", RegistrationState.ENROLLED), service.statusOf("s3"));
+        assertEquals(waitlisted("s4", 1), service.statusOf("s4"));
+        service.drop("s4");
+        assertEquals(status("s4", RegistrationState.NOT_PRESENT), service.statusOf("s4"));
+    }
+
+    @Test
+    void statusOfASkippedLearnerKeepsItsPositionAndChangesNothing() {
+        eligible("s1", "s2", "s3", "s4");
+        for (String id : new String[] {"s1", "s2", "s3", "s4"}) {
+            service.enroll(id);
+        }
+        directory.updateCompletedCourses("s3", Set.of());
+        service.drop("s1"); // s3 skipped and retained, s4 promoted
+        OfferingSnapshot before = service.getSnapshot();
+        assertEquals(waitlisted("s3", 1), service.statusOf("s3"));
+        assertEquals(status("s4", RegistrationState.ENROLLED), service.statusOf("s4"));
+        assertEquals(before, service.getSnapshot());
+    }
+
+    @Test
+    void statusOfAnInvalidIdIsInvalidRequest() {
+        for (String id : new String[] {null, "", " ", " s1", "s1 "}) {
+            assertEquals(status(id, RegistrationState.INVALID_REQUEST), service.statusOf(id));
+        }
+    }
+
+    @Test
+    void statusDuringDropsIsAlwaysAConsistentState() throws Exception {
+        eligible("s1", "s2", "s3");
+        for (String id : new String[] {"s1", "s2", "s3"}) {
+            service.enroll(id);
+        }
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<?> dropper = pool.submit(() -> {
+                start.await();
+                return service.drop("s1");
+            });
+            Future<List<RegistrationStatus>> reader = pool.submit(() -> {
+                start.await();
+                List<RegistrationStatus> seen = new ArrayList<>();
+                for (int i = 0; i < 50; i++) {
+                    seen.add(service.statusOf("s3"));
+                }
+                return seen;
+            });
+            start.countDown();
+            dropper.get(30, TimeUnit.SECONDS);
+            boolean promoted = false;
+            for (RegistrationStatus s : reader.get(30, TimeUnit.SECONDS)) {
+                if (s.state() == RegistrationState.ENROLLED) {
+                    promoted = true;
+                } else {
+                    assertFalse(promoted, "a promoted learner was seen waiting again");
+                    assertEquals(waitlisted("s3", 1), s);
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(status("s3", RegistrationState.ENROLLED), service.statusOf("s3"));
     }
 
     @Test

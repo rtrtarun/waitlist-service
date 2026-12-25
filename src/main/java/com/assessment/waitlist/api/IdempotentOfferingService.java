@@ -18,7 +18,12 @@ import java.util.function.Function;
  * lock and needs no record. A failed operation (an exception) stores nothing.
  *
  * <p>{@code encoder} turns a result into the response to keep. It runs inside the lock or transaction, so it must be
- * pure: no I/O and no calls back into the service.
+ * pure: no I/O and no calls back into the service. It must not throw: PostgreSQL would roll the operation back with
+ * the unstored response, but the in-memory store has already applied the operation by then and cannot undo it, so the
+ * change would stay with nothing stored.
+ *
+ * <p>A store may hold a limited number of responses (the in-memory one does); an evicted key behaves like one never
+ * used.
  */
 public interface IdempotentOfferingService extends CourseOfferingService {
     /** How long a stored response is replayed; after this the key counts as unused. */

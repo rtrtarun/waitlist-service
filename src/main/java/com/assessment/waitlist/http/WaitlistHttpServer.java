@@ -9,11 +9,14 @@ import com.assessment.waitlist.model.EnrollResult;
 import com.assessment.waitlist.model.IdempotencyContext;
 import com.assessment.waitlist.model.IdempotentOutcome;
 import com.assessment.waitlist.model.StoredResponse;
+import com.assessment.waitlist.model.RegistrationState;
+import com.assessment.waitlist.model.RegistrationStatus;
 import com.assessment.waitlist.model.WaitlistPage;
 import com.assessment.waitlist.model.WaitlistPageStatus;
 import com.assessment.waitlist.observability.Telemetry;
 import com.assessment.waitlist.security.AccessDeniedException;
 import com.assessment.waitlist.security.AuthenticationException;
+import com.assessment.waitlist.security.InvalidIdempotencyKeyException;
 import com.assessment.waitlist.security.LogSanitizer;
 import com.assessment.waitlist.security.Principal;
 import com.assessment.waitlist.security.SecuredWaitlistService;
@@ -32,7 +35,6 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
-import java.util.regex.Pattern;
 
 /**
  * HTTP adapter over {@link SecuredWaitlistService}, built on the JDK's built-in server (no dependencies).
@@ -49,8 +51,6 @@ public final class WaitlistHttpServer {
     private static final String BEARER_PREFIX = "Bearer ";
 
     private static final String IDEMPOTENCY_KEY = "Idempotency-Key";
-    /** 1 to 255 visible ASCII characters (no space, no control character). */
-    private static final Pattern VALID_KEY = Pattern.compile("[\\x21-\\x7E]{1,255}");
     /** Fixed text: never the offending value (rule 5). */
     static final String INVALID_KEY_DETAIL =
             "Invalid Idempotency-Key: send one header of 1 to 255 visible ASCII characters.";
@@ -176,7 +176,7 @@ public final class WaitlistHttpServer {
         OFFERING("/v1/offering", "GET"),
         WAITLIST("/v1/offering/waitlist", "GET"),
         SUMMARY("/v1/offering/summary", "GET"),
-        ENROLLMENT("/v1/offering/enrollments/{learnerId}", "PUT, DELETE"),
+        ENROLLMENT("/v1/offering/enrollments/{learnerId}", "GET, PUT, DELETE"),
         LEARNER("/v1/learners/{learnerId}", "PUT"),
         /** No route matches: logged under this fixed word, never the raw path. */
         UNMATCHED("unmatched", null);
@@ -261,7 +261,13 @@ public final class WaitlistHttpServer {
                 case OFFERING -> send(ex, 200, Json.snapshot(secured.snapshot(principal)));
                 case WAITLIST -> sendWaitlistPage(ex, principal);
                 case SUMMARY -> send(ex, 200, Json.summary(secured.summary(principal)));
-                case ENROLLMENT -> enrollment(ex, principal, learnerId, method.equals("PUT"), body);
+                case ENROLLMENT -> {
+                    if (method.equals("GET")) {
+                        sendStatus(ex, principal, learnerId); // read-only: an Idempotency-Key is ignored
+                    } else {
+                        enrollment(ex, principal, learnerId, method.equals("PUT"), body);
+                    }
+                }
                 case LEARNER -> putLearner(ex, principal, learnerId);
                 default -> throw new IllegalStateException("unreachable route");
             }
@@ -287,17 +293,17 @@ public final class WaitlistHttpServer {
             }
             return;
         }
-        if (keys.size() > 1 || !VALID_KEY.matcher(keys.get(0)).matches()) {
-            problem(ex, 400, "Bad Request", "BAD_REQUEST", INVALID_KEY_DETAIL);
-            return;
-        }
         String requestHash = requestHash(ex.getRequestURI().getRawQuery(), body);
-        if (enroll) {
-            sendOutcome(ex, secured.enroll(principal, learnerId, keys.get(0), requestHash, WaitlistHttpServer::stored),
-                    telemetry::recordEnroll);
-        } else {
-            sendOutcome(ex, secured.drop(principal, learnerId, keys.get(0), requestHash, WaitlistHttpServer::stored),
-                    telemetry::recordDrop);
+        try { // the secured service checks the permission before it looks at the keys
+            if (enroll) {
+                sendOutcome(ex, secured.enroll(principal, learnerId, keys, requestHash, WaitlistHttpServer::stored),
+                        telemetry::recordEnroll);
+            } else {
+                sendOutcome(ex, secured.drop(principal, learnerId, keys, requestHash, WaitlistHttpServer::stored),
+                        telemetry::recordDrop);
+            }
+        } catch (InvalidIdempotencyKeyException e) {
+            problem(ex, 400, "Bad Request", "BAD_REQUEST", INVALID_KEY_DETAIL);
         }
     }
 
@@ -418,6 +424,12 @@ public final class WaitlistHttpServer {
             }
         }
         return courses;
+    }
+
+    /** The caller's own standing (security-design 13): 200 for every state, NOT_PRESENT included; 400 for a bad id. */
+    private void sendStatus(HttpExchange ex, Principal principal, String learnerId) throws IOException {
+        RegistrationStatus status = secured.status(principal, learnerId);
+        send(ex, status.state() == RegistrationState.INVALID_REQUEST ? 400 : 200, Json.registrationStatus(status));
     }
 
     /** Page size when the request has no {@code limit} (openapi.yaml). The range check is the domain's. */
@@ -562,7 +574,8 @@ public final class WaitlistHttpServer {
 
     static List<String> supportedRoutes() {
         return List.of("GET /v1/health", "GET /v1/health/ready", "GET /v1/openapi.yaml", "GET /v1/offering",
-                "GET /v1/offering/waitlist", "GET /v1/offering/summary", "PUT /v1/offering/enrollments/{learnerId}", "DELETE /v1/offering/enrollments/{learnerId}",
+                "GET /v1/offering/waitlist", "GET /v1/offering/summary",
+                "GET /v1/offering/enrollments/{learnerId}", "PUT /v1/offering/enrollments/{learnerId}", "DELETE /v1/offering/enrollments/{learnerId}",
                 "PUT /v1/learners/{learnerId}");
     }
 }

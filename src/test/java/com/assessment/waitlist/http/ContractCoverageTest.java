@@ -199,7 +199,7 @@ class ContractCoverageTest {
         m.put("GET /v1/health/ready 200", f -> f.expect(200, "GET", "/v1/health/ready"));
         m.put("GET /v1/offering 200", f -> f.expect(200, "GET", "/v1/offering"));
         for (String[] r : new String[][] {{"GET", "/v1/offering"}, {"GET", WAITLIST}, {"GET", SUMMARY},
-                {"PUT", "/v1/offering/enrollments/s1"}, {"DELETE", "/v1/offering/enrollments/s1"},
+                {"GET", "/v1/offering/enrollments/s1"}, {"PUT", "/v1/offering/enrollments/s1"}, {"DELETE", "/v1/offering/enrollments/s1"},
                 {"PUT", "/v1/learners/a"}}) {
             String template = r[1].replace("/s1", "/{learnerId}").replace("/learners/a", "/learners/{learnerId}");
             m.put(r[0] + " " + template + " 401", f -> f.expectAs(null, 401, r[0], r[1]));
@@ -220,6 +220,9 @@ class ContractCoverageTest {
         m.put("GET " + WAITLIST + " 403", f -> f.expectAs(HttpTestAuth.token("a", "LEARNER"), 403, "GET", WAITLIST));
         m.put("GET " + SUMMARY + " 200", f -> f.expect(200, "GET", SUMMARY));
         m.put("GET " + SUMMARY + " 403", f -> f.expectAs(HttpTestAuth.token("a", "LEARNER"), 403, "GET", SUMMARY));
+        m.put("GET " + ENROLL + " 200", f -> f.expect(200, "GET", "/v1/offering/enrollments/s1"));
+        m.put("GET " + ENROLL + " 400", f -> f.expectInvalidId(400, "GET", "/v1/offering/enrollments/%20", ENROLL));
+        m.put("GET " + ENROLL + " 403", f -> f.expectAs(HttpTestAuth.token("a", "LEARNER"), 403, "GET", "/v1/offering/enrollments/b"));
         m.put("PUT " + ENROLL + " 403", f -> f.expectAs(HttpTestAuth.token("a", "LEARNER"), 403, "PUT", "/v1/offering/enrollments/b"));
         m.put("DELETE " + ENROLL + " 403", f -> f.expectAs(HttpTestAuth.token("a", "LEARNER"), 403, "DELETE", "/v1/offering/enrollments/b"));
         m.put("PUT /v1/learners/{learnerId} 403", f -> f.expectAs(HttpTestAuth.token("r", "REGISTRAR"), 403, "PUT", "/v1/learners/a"));
@@ -245,6 +248,9 @@ class ContractCoverageTest {
         m.put("PUT " + ENROLL + " 422", f -> {
             f.expect(200, "PUT", "/v1/learners/weak");
             f.expect(422, "PUT", "/v1/offering/enrollments/weak");
+            // the other 422 of this operation, as problem+json: a key reused with another request
+            f.expectKeyed(422, "PUT", "/v1/offering/enrollments/weak", "");
+            f.expectKeyed(422, "PUT", "/v1/offering/enrollments/weak", "?x=1");
         });
         m.put("DELETE " + ENROLL + " 200", f -> {
             learners(f, "s1");
@@ -263,6 +269,7 @@ class ContractCoverageTest {
     /** 500 scenarios (documented) run against a service whose every call throws. */
     private static Map<String, Scenario> failureScenarios() {
         Map<String, Scenario> m = new TreeMap<>();
+        m.put("GET " + ENROLL + " 500", f -> f.expect(500, "GET", "/v1/offering/enrollments/s1"));
         m.put("PUT " + ENROLL + " 500", f -> f.expect(500, "PUT", "/v1/offering/enrollments/s1"));
         m.put("DELETE " + ENROLL + " 500", f -> f.expect(500, "DELETE", "/v1/offering/enrollments/s1"));
         m.put("PUT /v1/learners/{learnerId} 500", f -> f.expect(500, "PUT", "/v1/learners/a"));
