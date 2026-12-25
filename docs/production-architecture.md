@@ -3,7 +3,7 @@
 Companion to [architecture.md](architecture.md), which describes what is built and verified today. This document maps the production-grade backend checklist onto the waitlist service: the target design, the current state per item, the gap, and the migration path. Nothing here changes the code; status is stated as of the current repository.
 
 ## 1. How to read this document
-- **Current** = verified in the repository (647 tests passing in Docker, from a real run on 2026-12-25, `master` after PR #54; breakdown in architecture.md section 12).
+- **Current** = verified in the repository (708 tests passing in Docker, from a real run on 2026-12-25, `master` after PR #57; breakdown in architecture.md section 12).
 - **Target** = what the checklist asks for, applied to this domain.
 - **Gap** = what stands between them. "None" means already satisfied.
 - The domain rules (eligibility, FIFO, skip-and-retain, atomic drop+promote) are fixed and carry over unchanged. Only the technology around them changes.
@@ -81,13 +81,13 @@ Domain-specific persistence rules that must survive the migration: one row per l
 Order is by risk reduction per unit of work. Each step keeps the abstract behavioral suite green on both implementations.
 
 **Incremental path (no framework change)**
-1. Authentication and authorization per security-design.md (tasks S1-01 to S1-09): implemented (S1-01 to S1-09), including the S1-08 security review. H2-01 to H2-06 there are done; H2-07 (idempotency keys) and H2-08 (database least privilege) are in progress.
+1. Authentication and authorization per security-design.md (tasks S1-01 to S1-09): implemented (S1-01 to S1-09), including the S1-08 security review. H2-01 to H2-08 there are done, including idempotency keys (H2-07) and database least privilege (H2-08).
 2. Pagination on the waitlist, counts-only snapshot (done, H2-01).
 3. RFC 9457 error bodies (done, S1-04); readiness probe with a DB check (done, H2-02); metrics over OTLP (done, H2-03).
 4. Flyway versioned migrations and audit columns (done, H2-04).
 5. JSON logging with request ids (done, H2-05); trace ids and pool metrics (done, H2-03); Hikari leak detection.
-6. Testcontainers replacing the Compose test database.
-7. Idempotency-Key support; outbox table when notifications are required.
+6. Testcontainers for the PostgreSQL suite (done, H2-06; the Compose test database is still supported).
+7. Idempotency-Key support (done, H2-07); outbox table when notifications are required.
 
 **Spring Boot conversion (optional, after the above or instead of it)**
 1. Create the Spring Boot project (Boot 3.x, Java 21, virtual threads on); move `model` and the eligibility/promotion rules into a framework-free `domain` package.

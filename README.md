@@ -12,7 +12,7 @@
 
 > **A seat is either taken, waiting, or free, never two of those at once.** This service runs enrollment for one course offering: it enforces capacity and prerequisites, keeps a fair first-come waitlist, and promotes the earliest eligible learner the moment a seat opens, safely under concurrent requests.
 
-Status (2026-12-25): the **domain core, HTTP API, PostgreSQL store, Docker packaging, bearer-token authentication and role-based authorization, structured logs with request ids, OTLP telemetry (logs, metrics, traces), a paginated waitlist and an end-to-end suite on the built image are complete and verified**: 647 tests, 0 failures, 0 skipped, in Docker (line coverage 92.8%, branch 92.7%, `master` after PR #54), plus an end-to-end suite of 13 tests across a restart. The coverage gate (T-08), performance figures (T-09), Flyway migrations (H2-04) and learner self-status (S1-10) were added after the `submission-v1` tag; idempotency keys and database least privilege are in progress, see [Roadmap and known issues](#roadmap-and-known-issues). [What is done and what is next](docs/implementation/README.md#7-progress) is written down, not hidden.
+Status (2026-12-25): the **domain core, HTTP API, PostgreSQL store, Docker packaging, bearer-token authentication and role-based authorization, structured logs with request ids, OTLP telemetry (logs, metrics, traces), a paginated waitlist and an end-to-end suite on the built image are complete and verified**: 708 tests, 0 failures, 0 skipped, in Docker (line coverage 93.5%, branch 92.5%, `master` after PR #57), plus an end-to-end suite of 13 tests across a restart. The coverage gate (T-08), performance figures (T-09), Flyway migrations (H2-04) learner self-status (S1-10), idempotency keys (H2-07), database least privilege (H2-08) and the stricter learner id rule (O6) were added after the `submission-v1` tag; see [Roadmap and known issues](#roadmap-and-known-issues). [What is done and what is next](docs/implementation/README.md#7-progress) is written down, not hidden.
 
 > **For assessors.** This repository answers the Course Waitlist assessment (brief in [docs/01-problem-statement.md](docs/01-problem-statement.md)). The scoped feature, the in-memory core and its tests meet every acceptance criterion on their own. PostgreSQL, Docker and the bearer-token identity layer go beyond the brief's boundaries. They are declared, with reasons, in [submission.md section 4](docs/submission.md#4-scope-boundaries-where-this-build-goes-beyond-the-brief). Suggested reading order:
 > 1. [design-spec.md](docs/design-spec.md)
@@ -22,7 +22,7 @@ Status (2026-12-25): the **domain core, HTTP API, PostgreSQL store, Docker packa
 > 5. [submission.md](docs/submission.md): acceptance criteria traced to tests, scope departures, and what is **not** built (section 7)
 > 6. Everything else.
 >
-> To run the tests (Docker only, no local JDK): copy `.env.example` to `.env`, set `POSTGRES_PASSWORD`, `DB_APP_PASSWORD`, `DB_MIGRATOR_PASSWORD` and `AUTH_HMAC_SECRET` to your own values, then `docker compose --profile test run --rm tests` (701 tests expected). To run the API: `docker compose up -d --build`; the token and `curl` steps are in the quick start below.
+> To run the tests (Docker only, no local JDK): copy `.env.example` to `.env`, set `POSTGRES_PASSWORD`, `DB_APP_PASSWORD`, `DB_MIGRATOR_PASSWORD` and `AUTH_HMAC_SECRET` to your own values, then `docker compose --profile test run --rm tests` (708 tests expected). To run the API: `docker compose up -d --build`; the token and `curl` steps are in the quick start below.
 
 ---
 
@@ -123,11 +123,11 @@ Reasons and alternatives are in [design-spec.md](docs/design-spec.md).
 |---|---|
 | Language | Java 21 (records, `SequencedSet`, virtual threads) |
 | HTTP | JDK `com.sun.net.httpserver` (no framework) |
-| Persistence | PostgreSQL 16, JDBC (driver 42.7.3), HikariCP 5.1.0 |
-| Security | `nimbus-jose-jwt` 9.40 |
+| Persistence | PostgreSQL 16, JDBC (driver 42.7.3), HikariCP 7.1.0 |
+| Security | `nimbus-jose-jwt` 10.11.1 |
 | Contract | OpenAPI 3.0.3, hand-written and contract-tested |
 | Build | Maven 3.9, shaded runnable jar |
-| Tests | JUnit 5, jqwik properties, ArchUnit rules, an OpenAPI request validator, Testcontainers, an end-to-end suite on the built image, JaCoCo report; PIT and coverage gates are planned ([test strategy](docs/test-strategy.md)) |
+| Tests | JUnit 5, jqwik properties, ArchUnit rules, an OpenAPI request validator, Testcontainers, an end-to-end suite on the built image, a JaCoCo coverage gate, an on-demand PIT mutation profile ([test strategy](docs/test-strategy.md)) |
 | Ops | Docker, Docker Compose |
 
 No Spring, no ORM and no UI, by design. Owner action O3 records the option of a later Spring Boot conversion ([production architecture](docs/production-architecture.md)).
@@ -376,25 +376,27 @@ bash scripts/e2e.sh
 mvn verify
 ```
 
-What to expect, from the last run on 2026-12-25, `master` after PR #54 (647 tests):
+What to expect, from the last run on 2026-12-25, `master` after PR #57 (708 tests):
 
 | Group | Tests |
 |---|---|
-| Shared domain suite on the in-memory store (38: 20 original, 14 paging and summary, 4 self-status) plus 3 in-memory-specific tests | 41 |
-| Shared domain suite on PostgreSQL (the same 38) | 38 |
+| Shared domain suite on the in-memory store (40: 20 original, 14 paging and summary, 4 self-status, 2 learner id rule) plus 3 in-memory-specific tests | 43 |
+| Shared domain suite on PostgreSQL (the same 40) plus 1 PostgreSQL-specific test | 41 |
 | Model-based properties (5 properties on each store: in-memory 1,000 tries, PostgreSQL 100) | 10 |
+| Idempotency keys (`InMemoryIdempotentOfferingServiceTest` 12, `PostgresIdempotentOfferingServiceTest` 13, `IdempotencyHttpTest` 9) | 34 |
 | PostgreSQL integration (`PostgresPersistenceTest` 14, `PostgresRollbackFailureTest` 3, which fakes JDBC) and readiness (`PostgresReadinessTest` 6, `ReadinessHttpTest` 7, `ReadinessPostgresHttpTest` 2) | 32 |
-| HTTP integration with real tokens (`WaitlistHttpApiTest` 50, `RequestIdAccessLogHttpTest` 13, `TelemetryHttpTest` 9, `PagingParametersTest` 33), every exchange contract-validated | 105 |
+| Database least privilege (`PostgresLeastPrivilegeTest`) | 6 |
+| HTTP integration with real tokens (`WaitlistHttpApiTest` 52, `RequestIdAccessLogHttpTest` 13, `TelemetryHttpTest` 9, `PagingParametersTest` 33), every exchange contract-validated | 107 |
 | Contract (`ContractCoverageTest`) | 9 |
-| Logging (`JsonLogFormatterTest` 13, `JsonLoggingTest` 4, `RequestContextTest` 4, `RequestIdsTest` 4, `JsonLogFormatterTraceTest` 3) | 28 |
+| Logging (`JsonLogFormatterTest` 13, `JsonLoggingTest` 4, `RequestContextTest` 4, `RequestIdsTest` 4, `JsonLogFormatterTraceTest` 3) and promotion logging (`InMemoryPromotionLogTest` 3) | 31 |
 | Observability (`TelemetryTest` 15, `SecuredWaitlistServiceTracingTest` 7) | 22 |
 | Architecture (`ArchitectureTest`, 14 ArchUnit tests) | 14 |
-| HTTP unit (`HttpStatusMapperTest` 12, `JsonTest` 20, `PathDecodeTest` 7, `AppConfigTest` 16) | 55 |
+| HTTP unit (`HttpStatusMapperTest` 12, `JsonTest` 20, `PathDecodeTest` 7, `AppConfigTest` 23) | 62 |
 | Model records and demo CLI | 28 |
-| Security (`JwtTokenVerifierTest` 152, `DevTokenCliTest` 45, `SecuredWaitlistServiceTest` 34, `LogSanitizerTest` 13, `RoleTest` 11, `AccessPolicyTest` 10) | 265 |
-| **Total** | **647** |
+| Security (`JwtTokenVerifierTest` 152, `DevTokenCliTest` 45, `SecuredWaitlistServiceTest` 34, `LogSanitizerTest` 13, `RoleTest` 11, `AccessPolicyTest` 10, `JwtTokenVerifierJwksFactoryTest` 4) | 269 |
+| **Total** | **708** |
 
-The coverage report is at `target/site/jacoco/index.html`: 92.8% of lines (1,470 of 1,584) and 92.7% of branches (774 of 835). `mvn verify` fails below 85% of lines or 75% of branches, or below 90% of branches in `service`, `security` and `model` (T-08). PIT mutation testing is an on-demand `mutation` profile.
+The coverage report is at `target/site/jacoco/index.html`: 93.5% of lines (1,666 of 1,782) and 92.5% of branches (839 of 907). `mvn verify` fails below 85% of lines or 75% of branches, or below 90% of branches in `service`, `security` and `model` (T-08). PIT mutation testing is an on-demand `mutation` profile, also run by the opt-in `mutation` job in CI.
 
 **End-to-end suite** (`bash scripts/e2e.sh`): builds the image, starts one PostgreSQL and two API containers (nothing published to the host), runs three phases (11 journey and concurrency tests, seed 1, and verify 1 after a restart of both APIs) and removes its own containers. It never touches the app stack or its data volume. CI runs it on every pull request.
 
@@ -453,6 +455,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 - `GET /v1/offering` still returns the full lists (deprecated, staff-only). Use `GET /v1/offering/waitlist?after=&limit=` (1 to 100, default 50) and `GET /v1/offering/summary`.
 - A learner who becomes eligible while waitlisted is only reconsidered at the next drop (there is no eligibility-change event).
 - Promotion scans the waitlist linearly. One lock or row lock per offering serializes its operations: correct, but a hot offering is a single queue.
+- The in-memory store's `Idempotency-Key` cap (`IDEMPOTENCY_MAX_ENTRIES`, default 10000) is global, so one subject can evict other callers' stored responses. That store is single-instance and for development only. PostgreSQL has no in-app cap; a per-subject rate limit at the gateway is required before production (owner decision O5).
 - Learner ids reject control characters and whitespace padding, but accept zero-width and look-alike characters (for example U+200B), so two ids can look identical.
 - A malformed URL escape such as `%zz` gets a plain-HTML 400 from the JDK server itself, before application code runs (an accepted exception; see security-design 5.5).
 - Migrations run at start-up inside the API process, so the API's environment holds the migrator password as well as the app password: database least privilege limits a leaked app credential or an injection through the pool, not a compromised API container. `updated_at` has a default only: nothing advances it on update.
