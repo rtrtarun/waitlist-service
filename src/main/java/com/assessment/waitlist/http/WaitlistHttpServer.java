@@ -4,6 +4,11 @@ import com.assessment.waitlist.api.StoreReadiness;
 import com.assessment.waitlist.logging.LogFields;
 import com.assessment.waitlist.logging.RequestContext;
 import com.assessment.waitlist.logging.RequestIds;
+import com.assessment.waitlist.model.DropResult;
+import com.assessment.waitlist.model.EnrollResult;
+import com.assessment.waitlist.model.IdempotencyContext;
+import com.assessment.waitlist.model.IdempotentOutcome;
+import com.assessment.waitlist.model.StoredResponse;
 import com.assessment.waitlist.model.WaitlistPage;
 import com.assessment.waitlist.model.WaitlistPageStatus;
 import com.assessment.waitlist.observability.Telemetry;
@@ -26,6 +31,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * HTTP adapter over {@link SecuredWaitlistService}, built on the JDK's built-in server (no dependencies).
@@ -40,6 +47,14 @@ public final class WaitlistHttpServer {
     private static final int MAX_BODY_BYTES = 8192;
 
     private static final String BEARER_PREFIX = "Bearer ";
+
+    private static final String IDEMPOTENCY_KEY = "Idempotency-Key";
+    /** 1 to 255 visible ASCII characters (no space, no control character). */
+    private static final Pattern VALID_KEY = Pattern.compile("[\\x21-\\x7E]{1,255}");
+    /** Fixed text: never the offending value (rule 5). */
+    static final String INVALID_KEY_DETAIL =
+            "Invalid Idempotency-Key: send one header of 1 to 255 visible ASCII characters.";
+    static final String KEY_REUSED_DETAIL = "This Idempotency-Key was already used with a different request.";
 
     private final TokenVerifier verifier;
     private final SecuredWaitlistService secured;
@@ -100,10 +115,11 @@ public final class WaitlistHttpServer {
             // The exchange is closed only after the response (or the 500) has been sent.
             try {
                 route = Route.of(ex.getRequestURI().getRawPath());
+                byte[] body;
                 try (InputStream in = ex.getRequestBody()) {
-                    in.readNBytes(MAX_BODY_BYTES); // bodies are not used; bound what we read
+                    body = in.readNBytes(MAX_BODY_BYTES); // only hashed for Idempotency-Key; bound what we read
                 }
-                route(ex, route);
+                route(ex, route, body);
             } catch (RuntimeException e) {
                 // Class name only: messages and stack traces can carry raw ids (rule 5).
                 LOG.log(System.Logger.Level.ERROR, "Unhandled error serving request: {0}", e.getClass().getName());
@@ -200,7 +216,7 @@ public final class WaitlistHttpServer {
     }
 
     /** Security-design 5.5: steps 1 (route, 404), 2 (public allow-list), 3 (authenticate), 4 (method, 405), 5 (one call). */
-    private void route(HttpExchange ex, Route route) throws IOException {
+    private void route(HttpExchange ex, Route route, byte[] body) throws IOException {
         String method = ex.getRequestMethod();
         String[] seg = ex.getRequestURI().getRawPath().split("/", -1); // ["", "v1", ...]
         String allowed = route.allowed;
@@ -245,23 +261,75 @@ public final class WaitlistHttpServer {
                 case OFFERING -> send(ex, 200, Json.snapshot(secured.snapshot(principal)));
                 case WAITLIST -> sendWaitlistPage(ex, principal);
                 case SUMMARY -> send(ex, 200, Json.summary(secured.summary(principal)));
-                case ENROLLMENT -> {
-                    if (method.equals("PUT")) {
-                        var result = secured.enroll(principal, learnerId);
-                        telemetry.recordEnroll(result);
-                        send(ex, HttpStatusMapper.forEnroll(result.status()), Json.enrollResult(result));
-                    } else {
-                        var result = secured.drop(principal, learnerId);
-                        telemetry.recordDrop(result);
-                        send(ex, HttpStatusMapper.forDrop(result.status()), Json.dropResult(result));
-                    }
-                }
+                case ENROLLMENT -> enrollment(ex, principal, learnerId, method.equals("PUT"), body);
                 case LEARNER -> putLearner(ex, principal, learnerId);
                 default -> throw new IllegalStateException("unreachable route");
             }
         } catch (AccessDeniedException e) {
             // Fixed text; the missing permission was already logged by SecuredWaitlistService.
             problem(ex, 403, "Forbidden", "FORBIDDEN", "You are not allowed to perform this operation.");
+        }
+    }
+
+    /** PUT enrolls, DELETE drops; with an Idempotency-Key the stored response of the same request is replayed. */
+    private void enrollment(HttpExchange ex, Principal principal, String learnerId, boolean enroll, byte[] body)
+            throws IOException {
+        List<String> keys = ex.getRequestHeaders().get(IDEMPOTENCY_KEY);
+        if (keys == null || keys.isEmpty()) {
+            if (enroll) {
+                var result = secured.enroll(principal, learnerId);
+                telemetry.recordEnroll(result);
+                send(ex, HttpStatusMapper.forEnroll(result.status()), Json.enrollResult(result));
+            } else {
+                var result = secured.drop(principal, learnerId);
+                telemetry.recordDrop(result);
+                send(ex, HttpStatusMapper.forDrop(result.status()), Json.dropResult(result));
+            }
+            return;
+        }
+        if (keys.size() > 1 || !VALID_KEY.matcher(keys.get(0)).matches()) {
+            problem(ex, 400, "Bad Request", "BAD_REQUEST", INVALID_KEY_DETAIL);
+            return;
+        }
+        String requestHash = requestHash(ex.getRequestURI().getRawQuery(), body);
+        if (enroll) {
+            sendOutcome(ex, secured.enroll(principal, learnerId, keys.get(0), requestHash, WaitlistHttpServer::stored),
+                    telemetry::recordEnroll);
+        } else {
+            sendOutcome(ex, secured.drop(principal, learnerId, keys.get(0), requestHash, WaitlistHttpServer::stored),
+                    telemetry::recordDrop);
+        }
+    }
+
+    /**
+     * What of the request is not already in the scope (method, learnerId): the query string and the body (its first
+     * {@value #MAX_BODY_BYTES} bytes). Neither is used by the operation, but a different one is a different request.
+     */
+    private static String requestHash(String rawQuery, byte[] body) {
+        return IdempotencyContext.digest(rawQuery == null ? "" : rawQuery,
+                new String(body, StandardCharsets.ISO_8859_1)); // one char per byte: nothing is lost
+    }
+
+    private static StoredResponse stored(EnrollResult result) {
+        return new StoredResponse(HttpStatusMapper.forEnroll(result.status()), Json.enrollResult(result));
+    }
+
+    private static StoredResponse stored(DropResult result) {
+        return new StoredResponse(HttpStatusMapper.forDrop(result.status()), Json.dropResult(result));
+    }
+
+    /** Counts only what ran now: a replay changed nothing. */
+    private <R> void sendOutcome(HttpExchange ex, IdempotentOutcome<R> outcome, Consumer<R> record)
+            throws IOException {
+        switch (outcome) {
+            case IdempotentOutcome.Executed<R> executed -> {
+                record.accept(executed.result());
+                send(ex, executed.response().status(), executed.response().body());
+            }
+            case IdempotentOutcome.Replayed<R> replayed ->
+                    send(ex, replayed.response().status(), replayed.response().body());
+            case IdempotentOutcome.KeyReused<R> ignored ->
+                    problem(ex, 422, "Unprocessable Content", "IDEMPOTENCY_KEY_REUSED", KEY_REUSED_DETAIL);
         }
     }
 

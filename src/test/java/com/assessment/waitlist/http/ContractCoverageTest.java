@@ -117,6 +117,19 @@ class ContractCoverageTest {
             exchange(status, method, path, template, HttpTestAuth.admin());
         }
 
+        /** As an admin with one fixed Idempotency-Key; {@code query} is not part of the documented operation. */
+        void expectKeyed(int status, String method, String path, String query) throws Exception {
+            HttpRequest req = HttpRequest.newBuilder(URI.create(base + path + query))
+                    .method(method, HttpRequest.BodyPublishers.noBody())
+                    .header("Authorization", "Bearer " + HttpTestAuth.admin())
+                    .header("Idempotency-Key", "contract-key")
+                    .build();
+            HttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());
+            OpenApiContract.assertConforms(method, path, res.statusCode(),
+                    res.headers().firstValue("Content-Type").orElse(null), res.body(), OpenApiContract.headers(res));
+            assertEquals(status, res.statusCode(), method + " " + path + query);
+        }
+
         private void exchange(int status, String method, String path, String invalidRequestTemplate, String token)
                 throws Exception {
             HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(base + path))
@@ -240,6 +253,10 @@ class ContractCoverageTest {
         });
         m.put("DELETE " + ENROLL + " 400", f -> f.expectInvalidId(400, "DELETE", "/v1/offering/enrollments/%20", ENROLL));
         m.put("DELETE " + ENROLL + " 404", f -> f.expect(404, "DELETE", "/v1/offering/enrollments/never"));
+        m.put("DELETE " + ENROLL + " 422", f -> {
+            f.expectKeyed(404, "DELETE", "/v1/offering/enrollments/never", "");
+            f.expectKeyed(422, "DELETE", "/v1/offering/enrollments/never", "?x=1"); // same key, another request
+        });
         return m;
     }
 

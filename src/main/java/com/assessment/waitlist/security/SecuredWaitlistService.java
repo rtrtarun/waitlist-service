@@ -1,12 +1,16 @@
 package com.assessment.waitlist.security;
 
 import com.assessment.waitlist.api.CourseOfferingService;
+import com.assessment.waitlist.api.IdempotentOfferingService;
 import com.assessment.waitlist.api.LearnerRegistry;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.EnrollResult;
+import com.assessment.waitlist.model.IdempotencyContext;
+import com.assessment.waitlist.model.IdempotentOutcome;
 import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.StoredResponse;
 import com.assessment.waitlist.model.WaitlistPage;
 import com.assessment.waitlist.observability.Telemetry;
 import java.lang.System.Logger.Level;
@@ -99,26 +103,68 @@ public final class SecuredWaitlistService {
 
     /** Enroll {@code learnerId}; needs ownership of that id ({@link Permission#ENROLLMENT_SELF}) or ENROLLMENT_ANY. */
     public EnrollResult enroll(Principal principal, String learnerId) {
-        requirePrincipal(principal);
-        String target = LogSanitizer.quote(learnerId);
-        if (!AccessPolicy.canActOnEnrollment(principal, learnerId)) {
-            throw deny(principal, Operation.ENROLL, target,
-                    AccessPolicy.missingEnrollmentPermission(principal, learnerId));
-        }
+        String target = authorizeEnrollment(principal, Operation.ENROLL, learnerId);
         return run(principal, Operation.ENROLL, target, Level.INFO,
                 () -> offering.enroll(learnerId), r -> r.status().name());
     }
 
     /** Drop {@code learnerId}; needs ownership of that id ({@link Permission#ENROLLMENT_SELF}) or ENROLLMENT_ANY. */
     public DropResult drop(Principal principal, String learnerId) {
+        String target = authorizeEnrollment(principal, Operation.DROP, learnerId);
+        return run(principal, Operation.DROP, target, Level.INFO,
+                () -> offering.drop(learnerId), r -> r.status().name());
+    }
+
+    /**
+     * {@link #enroll} for a request with an Idempotency-Key (H2-07). The permission check comes first, on every call,
+     * so a stored response is only reached by a caller who may act on that learner now; and the stored scope starts
+     * with the caller's own subject, so it is only the response to the caller's own earlier request.
+     *
+     * @throws IllegalStateException if the offering service cannot store responses (nothing runs)
+     */
+    public IdempotentOutcome<EnrollResult> enroll(Principal principal, String learnerId, String key,
+                                                  String requestHash, Function<EnrollResult, StoredResponse> encoder) {
+        String target = authorizeEnrollment(principal, Operation.ENROLL, learnerId);
+        IdempotencyContext context = IdempotencyContext.of(principal.subject(), Operation.ENROLL.name(), learnerId,
+                Objects.requireNonNull(key, "key must not be null"), requestHash);
+        return run(principal, Operation.ENROLL, target, Level.INFO,
+                () -> idempotent().enroll(learnerId, context, encoder), o -> label(o, r -> r.status().name()));
+    }
+
+    /** {@link #drop} for a request with an Idempotency-Key; as {@link #enroll(Principal, String, String, String, Function)}. */
+    public IdempotentOutcome<DropResult> drop(Principal principal, String learnerId, String key, String requestHash,
+                                              Function<DropResult, StoredResponse> encoder) {
+        String target = authorizeEnrollment(principal, Operation.DROP, learnerId);
+        IdempotencyContext context = IdempotencyContext.of(principal.subject(), Operation.DROP.name(), learnerId,
+                Objects.requireNonNull(key, "key must not be null"), requestHash);
+        return run(principal, Operation.DROP, target, Level.INFO,
+                () -> idempotent().drop(learnerId, context, encoder), o -> label(o, r -> r.status().name()));
+    }
+
+    /** Returns the sanitized log target, or throws after logging the denial. */
+    private String authorizeEnrollment(Principal principal, Operation operation, String learnerId) {
         requirePrincipal(principal);
         String target = LogSanitizer.quote(learnerId);
         if (!AccessPolicy.canActOnEnrollment(principal, learnerId)) {
-            throw deny(principal, Operation.DROP, target,
+            throw deny(principal, operation, target,
                     AccessPolicy.missingEnrollmentPermission(principal, learnerId));
         }
-        return run(principal, Operation.DROP, target, Level.INFO,
-                () -> offering.drop(learnerId), r -> r.status().name());
+        return target;
+    }
+
+    private IdempotentOfferingService idempotent() {
+        if (offering instanceof IdempotentOfferingService service) {
+            return service;
+        }
+        throw new IllegalStateException("the offering service cannot store responses");
+    }
+
+    private static <R> String label(IdempotentOutcome<R> outcome, Function<R, String> executed) {
+        return switch (outcome) {
+            case IdempotentOutcome.Executed<R> e -> executed.apply(e.result());
+            case IdempotentOutcome.Replayed<R> ignored -> "REPLAYED";
+            case IdempotentOutcome.KeyReused<R> ignored -> "KEY_REUSED";
+        };
     }
 
     /**
