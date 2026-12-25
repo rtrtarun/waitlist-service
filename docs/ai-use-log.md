@@ -238,6 +238,13 @@ Not yet performed; to run after tests are green: `/code-review high`, `/simplify
 - **Files:** `pom.xml`, `persistence/Database.java`, `logging/JsonLogging.java`, `db/migration/*`, `PostgresPersistenceTest`, `README.md`, `docs/*`.
 - **Verification (executed):** `docker compose --profile test run --rm tests`: `Tests run: 630, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met`, `BUILD SUCCESS`. `docker compose build api` succeeded. `bash scripts/e2e.sh`: phases `Tests run: 11`, `1`, `1`, all without failures or skips, `e2e: PASSED (all three phases)`. No smoke call (port 8080 shared).
 
+## Entry 34: S1-10 learner self-status
+- **Prompt (summary):** The owner approved O2. An agent was asked to build S1-10 exactly as security-design 13 specifies (Careful task), then to fix the reviewer's Minor findings.
+- **AI response summary:** `GET /v1/offering/enrollments/{learnerId}` under the enroll and drop ownership rule, an additive `statusOf` read in both stores, `openapi.yaml`, shared, security, HTTP and contract tests. Review: no Critical or Major findings; it agreed with the four choices the design leaves open. The Minor findings (documentation gaps and missing tests, and a concurrency test whose reads might not overlap the drop) were fixed.
+- **Decision:** Edited. The first full run failed 4 HTTP tests whose route and role tables did not include `GET`; the tests were updated, not the behaviour. The four choices are recorded in handbook section 8. The read takes the offering row lock as the design says; a lighter read is listed as future work.
+- **Files:** `api/CourseOfferingService`, `model/RegistrationStatus`, `RegistrationState`, both services, `SecuredWaitlistService`, `http/*`, `openapi.yaml`, tests, docs.
+- **Verification (executed):** `docker compose --profile test run --rm tests` after the review fixes: `Tests run: 640, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`; `testdb` stopped.
+
 ## Entry 35: H2-07 Idempotency-Key on enroll and drop
 - **Prompt (summary):** Dispatch H2-07 (Careful; O5 approved 2026-12-25) to the `implementer` agent: optional `Idempotency-Key` on PUT and DELETE enrollment, scoped SHA-256, replay for 24 h, 422 on a different request, stored in the same transaction. A second run merged `master` (H2-04, S1-10) into the branch.
 - **AI response summary:** new `IdempotentOfferingService` implemented by both stores, migration V3, authorization before any lookup, `openapi.yaml`, docs and tests. The status route of S1-10 ignores the header. Open: no per-subject quota on PostgreSQL, so keyed requests grow the table for 24 h.

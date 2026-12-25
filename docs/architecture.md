@@ -300,6 +300,7 @@ Ordering columns: `queue_seq` (assigned on join, never changes: waitlist order) 
 | Medium | Multiple offerings (`/v1/offerings/{id}/...`) | Schema already keys by `offering_id` |
 | Medium | Outbox table + notifications on promotion | At-least-once delivery without dual writes |
 | Medium | Lock-wait and promotion-latency metrics (counts, request latency and pool metrics are done, H2-03) | Operability |
+| Low | Status read takes the exclusive offering row lock on PostgreSQL; consider a single-statement read or `FOR SHARE` | Status polling queues with writers (S1-10) |
 | Low | Indexed waitlist position | O(W) position lookups (paginated reads are done, H2-01) |
 
 ## 14. Architecture Delta Summary

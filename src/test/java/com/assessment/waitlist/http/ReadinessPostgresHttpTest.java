@@ -93,9 +93,16 @@ class ReadinessPostgresHttpTest {
     }
 
     private HttpResponse<String> ready() throws Exception {
+        return conforming(send());
+    }
+
+    private HttpResponse<String> send() throws Exception {
         HttpRequest req = HttpRequest.newBuilder(URI.create(base + READY))
                 .GET().build(); // public: no Authorization header
-        HttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());
+        return client.send(req, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static HttpResponse<String> conforming(HttpResponse<String> res) {
         OpenApiContract.assertConforms("GET", READY, res.statusCode(), res.headers().firstValue("Content-Type").orElse(null), res.body(), OpenApiContract.headers(res));
         return res;
     }
@@ -130,9 +137,12 @@ class ReadinessPostgresHttpTest {
                     }
                     throw new SQLException("not supported");
                 }));
+        // Time the HTTP exchange only: contract validation (first use loads the
+        // spec) runs after the clock stops, so a cold runner cannot fail the bound.
         long start = System.nanoTime();
-        HttpResponse<String> res = ready();
+        HttpResponse<String> res = send();
         long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        conforming(res);
         assertEquals(503, res.statusCode());
         assertTrue(elapsedMs < 3_500, "answered after " + elapsedMs + " ms");
         assertFalse(res.body().contains("not supported"));

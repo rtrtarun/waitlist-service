@@ -169,6 +169,8 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.title=waitlist-service
             org.opencontainers.image.description=Course waitlist service: enroll, drop and FIFO waitlist promotion for one course offering
+          # Re-run the runtime stage every time: a cached apt-get upgrade layer would ship packages with published fixes.
+          no-cache-filters: runtime
           cache-from: type=gha,scope=release-image
           cache-to: type=gha,scope=release-image,mode=max
 
