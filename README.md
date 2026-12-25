@@ -265,7 +265,7 @@ The examples run against `docker compose up` with the defaults (`CS201`, capacit
 | Call | LEARNER | REGISTRAR | ADMIN |
 |---|---|---|---|
 | `GET /v1/offering` | 403 | yes | yes |
-| `PUT` or `DELETE /v1/offering/enrollments/{id}` | own id only | any id | any id |
+| `GET`, `PUT` or `DELETE /v1/offering/enrollments/{id}` | own id only | any id | any id |
 | `PUT /v1/learners/{id}` | 403 | 403 | yes |
 
 No token or a bad one gets 401 with `WWW-Authenticate: Bearer`; a valid token without the right role or target gets 403. Errors are `application/problem+json`.
@@ -277,6 +277,13 @@ curl -i localhost:8080/v1/health
 # 200 {"status":"UP"}
 curl -i localhost:8080/v1/offering
 # 401 WWW-Authenticate: Bearer ...
+```
+
+**Check your own status** (read-only; `ENROLLED`, `WAITLISTED` with the 1-based position, or `NOT_PRESENT`, always 200):
+
+```bash
+curl -H "Authorization: Bearer $ADA" localhost:8080/v1/offering/enrollments/ada
+# 200 {"learnerId":"ada","state":"NOT_PRESENT","waitlistPosition":null}
 ```
 
 **Register learners** (a setup endpoint; admin only):
@@ -412,8 +419,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 
 1. **Deprecated lists**: `GET /v1/offering` still returns both lists (deprecated); the waitlist is paged at `GET /v1/offering/waitlist` and counted at `GET /v1/offering/summary`. Removing the lists is an owner decision.
 2. **Coverage and mutation gates** (T-08) and **performance figures** (T-09).
-3. **Learner self-status** (S1-10, waits for owner decision O2).
-4. **After submission**: Flyway, idempotency keys, database least privilege.
+3. **After submission**: Flyway, idempotency keys, database least privilege.
 
 **Known issues**
 

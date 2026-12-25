@@ -7,6 +7,7 @@ import com.assessment.waitlist.model.EnrollResult;
 import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.RegistrationStatus;
 import com.assessment.waitlist.model.WaitlistPage;
 import com.assessment.waitlist.observability.Telemetry;
 import java.lang.System.Logger.Level;
@@ -42,9 +43,9 @@ public final class SecuredWaitlistService {
     /** Written as {@code target} for operations that have none (the snapshot). Unquoted, so never a learner id. */
     private static final String NO_TARGET = "-";
 
-    /** Operation names written to the decision log (security-design 8; WAITLIST_PAGE and SUMMARY from H2-01). */
+    /** Operation names written to the decision log (security-design 8; WAITLIST_PAGE and SUMMARY from H2-01, STATUS from S1-10). */
     private enum Operation {
-        SNAPSHOT, WAITLIST_PAGE, SUMMARY, ENROLL, DROP, PUT_LEARNER
+        SNAPSHOT, WAITLIST_PAGE, SUMMARY, STATUS, ENROLL, DROP, PUT_LEARNER
     }
 
     /** Span name prefix; the operation's enum name completes it. */
@@ -95,6 +96,21 @@ public final class SecuredWaitlistService {
             throw deny(principal, Operation.SUMMARY, NO_TARGET, Permission.OFFERING_READ);
         }
         return run(principal, Operation.SUMMARY, NO_TARGET, Level.DEBUG, offering::getSummary, s -> "OK");
+    }
+
+    /**
+     * One learner's own standing (security-design 13); same ownership rule as enroll and drop: ownership of that id
+     * ({@link Permission#ENROLLMENT_SELF}) or ENROLLMENT_ANY. Checked before the domain sees the id.
+     */
+    public RegistrationStatus status(Principal principal, String learnerId) {
+        requirePrincipal(principal);
+        String target = LogSanitizer.quote(learnerId);
+        if (!AccessPolicy.canActOnEnrollment(principal, learnerId)) {
+            throw deny(principal, Operation.STATUS, target,
+                    AccessPolicy.missingEnrollmentPermission(principal, learnerId));
+        }
+        return run(principal, Operation.STATUS, target, Level.DEBUG,
+                () -> offering.statusOf(learnerId), s -> s.state().name());
     }
 
     /** Enroll {@code learnerId}; needs ownership of that id ({@link Permission#ENROLLMENT_SELF}) or ENROLLMENT_ANY. */

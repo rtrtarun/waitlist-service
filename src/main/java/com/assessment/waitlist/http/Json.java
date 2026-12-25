@@ -5,6 +5,7 @@ import com.assessment.waitlist.model.EnrollResult;
 import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.RegistrationStatus;
 import com.assessment.waitlist.model.WaitlistPage;
 import java.util.Collection;
 import java.util.TreeSet;
@@ -27,6 +28,12 @@ final class Json {
                 + ",\"promotedLearnerId\":" + r.promotedLearnerId().map(Json::quote).orElse("null")
                 + ",\"skippedLearnerIds\":" + array(r.skippedLearnerIds())
                 + ",\"reason\":" + quote(r.reason()) + "}";
+    }
+
+    static String registrationStatus(RegistrationStatus s) {
+        return "{\"learnerId\":" + quote(s.learnerId())
+                + ",\"state\":" + quote(s.state().name())
+                + ",\"waitlistPosition\":" + s.waitlistPosition().map(String::valueOf).orElse("null") + "}";
     }
 
     static String snapshot(OfferingSnapshot s) {
