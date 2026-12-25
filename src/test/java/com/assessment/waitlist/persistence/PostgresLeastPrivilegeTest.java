@@ -3,6 +3,7 @@ package com.assessment.waitlist.persistence;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -24,6 +25,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.IntStream;
+import org.flywaydb.core.api.FlywayException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -148,6 +150,38 @@ class PostgresLeastPrivilegeTest {
                 SQLException e = assertThrows(SQLException.class, () -> st.execute(forbidden), forbidden);
                 assertEquals(DENIED, e.getSQLState(), forbidden);
             }
+        }
+    }
+
+    @Test
+    void failedMigrationStillLeavesTheHistoryReadOnlyForTheAppRole() throws Exception {
+        // V3 creates this table without IF NOT EXISTS, so Flyway fails after it has created its history table.
+        execute(admin(url()), "CREATE TABLE idempotency_keys (id int)");
+        createRoles();
+        HikariDataSource pool = appPool();
+
+        OfferingStoreException failure = assertThrows(OfferingStoreException.class,
+                () -> Database.migrate(pool, migrator, migratorPassword));
+
+        assertInstanceOf(FlywayException.class, failure.getCause());
+        assertEquals(0, failure.getCause().getSuppressed().length);
+        try (Connection c = pool.getConnection(); Statement st = c.createStatement()) {
+            SQLException e = assertThrows(SQLException.class,
+                    () -> st.execute("DELETE FROM flyway_schema_history"));
+            assertEquals(DENIED, e.getSQLState());
+        }
+    }
+
+    @Test
+    void initScriptTurnsStatementLoggingOffBeforeItSendsThePasswords() throws Exception {
+        String script = Files.readString(ROLES_SQL.resolveSibling("init-roles.sh"), StandardCharsets.UTF_8);
+        int passwords = script.indexOf("set_config('roles.app_password'");
+        assertTrue(passwords >= 0, "password statement not found");
+        for (String setting : List.of("log_statement = 'none'", "log_min_error_statement = 'panic'",
+                "log_min_duration_statement = -1", "log_min_duration_sample = -1",
+                "log_transaction_sample_rate = 0", "log_duration = off")) {
+            int at = script.indexOf("\nSET " + setting + ";");
+            assertTrue(at >= 0 && at < passwords, setting);
         }
     }
 
