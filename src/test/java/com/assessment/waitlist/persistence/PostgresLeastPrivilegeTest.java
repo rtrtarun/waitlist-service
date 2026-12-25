@@ -95,7 +95,10 @@ class PostgresLeastPrivilegeTest {
             st.executeUpdate("INSERT INTO later_feature (v) VALUES ('x')"); // uses the table's own sequence
             for (String sequence : column(c,
                     "SELECT sequencename FROM pg_sequences WHERE schemaname = 'public'")) {
-                st.executeQuery("SELECT nextval('" + sequence + "')").close();
+                try (PreparedStatement ps = c.prepareStatement("SELECT nextval(?)")) {
+                    ps.setString(1, sequence);
+                    ps.executeQuery().close();
+                }
                 st.executeQuery("SELECT last_value FROM " + sequence).close();
             }
             c.rollback();
