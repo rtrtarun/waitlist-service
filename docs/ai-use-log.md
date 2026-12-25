@@ -394,7 +394,8 @@ Not yet performed; to run after tests are green: `/code-review high`, `/simplify
   - The agent changed `VERSION` and `pom.xml` to 0.4.0 and wrote `docs/releases/0.4.0.md`.
   - The notes have an upgrade procedure from 0.3.0: the new role passwords, the manual role procedure, the Flyway baseline and the rejected learner ids.
   - The review asked for the upgrade procedure. The agent did a test of the start-up failure. The result was `HikariPool$PoolInitializationException`, not `OfferingStoreException` as the review said.
-  - After PRs #62 and #64 to #66 merged, the lead merged `master` into the branch. The lead added entries 44 to 47 and two section 8 lines, and wrote the release notes again in ASD-STE100.
-- **Decision:** Edited. The lead added the follow-up PRs and the final figures to the notes. A merge to `master` starts the release pipeline.
+  - The owner merged PR #63 at its first commit (`223d11f`), with the earlier notes, together with PRs #62 and #64 to #66.
+  - After these merges, the lead added entries 44 to 47 and two section 8 lines in PR #67. The lead also wrote the release notes again in ASD-STE100.
+- **Decision:** Accepted (PR #63 merged). The 0.4.0 GitHub Release uses the notes of `223d11f`. PR #67 gives the final notes in the repository, with the follow-up PRs and the final figures.
 - **Files:** `VERSION`, `pom.xml`, `docs/releases/0.4.0.md`, `README.md`, `docs/ai-use-log.md`, `docs/implementation/README.md`.
-- **Verification (executed):** on the release branch after the merge of `master` (`4054668`): `docker compose --profile test run --rm tests` gave `Tests run: 723, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`. JaCoCo line coverage was 93.4% (1673 of 1791) and branch coverage was 92.8% (845 of 911). The lead did not run the end-to-end suite. The `e2e` check of CI on PR #63 and the gate of the release pipeline run it.
+- **Verification (executed):** on the release branch after the merge of `master` (`4054668`): `docker compose --profile test run --rm tests` gave `Tests run: 723, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`. JaCoCo line coverage was 93.4% (1673 of 1791) and branch coverage was 92.8% (845 of 911). The lead did not run the end-to-end suite. The `e2e` check of CI and the gate of the release pipeline run it.
