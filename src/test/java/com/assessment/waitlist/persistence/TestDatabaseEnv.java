@@ -27,6 +27,7 @@ final class TestDatabaseEnv {
     /** Exact image tag (rule 9). The Compose {@code testdb} uses the same major version. */
     static final String POSTGRES_IMAGE = "postgres:16.16-alpine";
 
+    private static final SecureRandom RANDOM = new SecureRandom();
     private static final String SKIP_REASON =
             "TEST_DATABASE_URL is not set and Testcontainers cannot use Docker (not running, or not reachable); "
                     + "set TEST_DATABASE_URL or start Docker to run the PostgreSQL tests";
@@ -81,7 +82,7 @@ final class TestDatabaseEnv {
             return new Resolved(null, null, null, SKIP_REASON);
         }
         byte[] random = new byte[24];
-        new SecureRandom().nextBytes(random);
+        RANDOM.nextBytes(random);
         String password = Base64.getUrlEncoder().withoutPadding().encodeToString(random);
         PostgreSQLContainer container = new PostgreSQLContainer(POSTGRES_IMAGE)
                 .withDatabaseName("waitlist")
