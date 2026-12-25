@@ -12,8 +12,8 @@ Status key: **Done** (verified), **Planned** (designed, task ID given), **Gap** 
 | 3 | Drop opens a seat and promotes the earliest eligible learner | Done | `dropPromotesEarliestWaitlistedLearner`, `dropWithEmptyWaitlistOpensSeat` |
 | 4 | Ineligible learner not enrolled or promoted; skip/retain policy consistent | Done | Policy stated in design-spec section 2 (reject on enroll; skip-and-retain at promotion); `ineligibleLearnerAtFrontIsSkippedButRetainedThenPromotedLater`, `whenEveryWaitlistedLearnerIsIneligibleNobodyIsPromoted`, `removedLearnerOnWaitlistIsSkipped` |
 | 5 | Invalid requests and duplicate drops: clear results, no corruption | Done | `invalidIdsReturnInvalidRequestAndLeaveStateUnchanged`, `unknownAndRepeatedDropsReturnNotEnrolled`; snapshot equality before/after |
-| 6 | Tests for capacity, full, duplicates, FIFO, prerequisite failure, invalid/repeated drops; concurrency test | Done | Shared suite of 20 tests run against both stores, plus start-latch concurrency tests (20 threads for 5 seats; mixed enroll/drop), five jqwik properties per store, a PostgreSQL integration suite and 14 architecture tests; 647 tests green in Docker, 0 failures, 0 skipped (2026-12-25, `master` after PR #54), plus an end-to-end suite on the built image |
-| 7 | AI used; prompts, responses, accept/edit/reject, verification recorded | Done | `docs/ai-use-log.md` (Entries 1 to 24): each entry records the prompt as a summary, the response, accept/edit/reject and the verification. SUB-02 was closed by owner decision (2026-12-13): the prompts are summaries, not verbatim text |
+| 6 | Tests for capacity, full, duplicates, FIFO, prerequisite failure, invalid/repeated drops; concurrency test | Done | Shared suite of 20 tests run against both stores, plus start-latch concurrency tests (20 threads for 5 seats; mixed enroll/drop), five jqwik properties per store, a PostgreSQL integration suite and 14 architecture tests; 708 tests green in Docker, 0 failures, 0 skipped (2026-12-25, `master` after PR #57), plus an end-to-end suite on the built image |
+| 7 | AI used; prompts, responses, accept/edit/reject, verification recorded | Done | `docs/ai-use-log.md` (Entries 1 to 43): each entry records the prompt as a summary, the response, accept/edit/reject and the verification. SUB-02 was closed by owner decision (2026-12-13): the prompts are summaries, not verbatim text |
 
 ## 2. Deliverables
 | Deliverable (PDF) | Status | Where |
@@ -21,7 +21,7 @@ Status key: **Done** (verified), **Planned** (designed, task ID given), **Gap** 
 | Runnable code and focused automated tests | Done | `src/`, `docker compose --profile test run --rm tests` |
 | Design specification (boundary, data/API, invariants, promotion rule, concurrency/persistence, assumptions/trade-offs), proportionate | Done | `docs/design-spec.md` (core, proportionate). Wider layers: `docs/architecture.md`, `docs/security-design.md` |
 | AI prompt and use record with verification evidence | Done (SUB-02 closed; prompts recorded as summaries) | `docs/ai-use-log.md` |
-| Setup and run instructions with test commands | Done | `README.md` (quick start with token steps, testing section with the 2026-12-13 run) |
+| Setup and run instructions with test commands | Done | `README.md` (quick start with token steps, testing section with the 2026-12-25 run) |
 | Limitations and follow-up risks | Done | `README.md` and design-spec section 8; refreshed in SUB-01 |
 
 ## 3. Candidate expectations
@@ -95,6 +95,6 @@ The owner chose to submit before the whole cut line in section 5 was built. Stat
 | H2-03 OTLP telemetry | Included: logs, metrics and traces over OTLP through the OpenTelemetry Java agent and API; off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set |
 | T-10 test documentation sync | Done as part of SUB-01 for the figures that changed |
 
-Built after the submission tag, on `master` (2026-12-25), and so not in the `submission-v1` archive: the T-08 coverage and mutation gates, the T-09 performance figures, H2-04 Flyway migrations and S1-10 self-status.
+Built after the submission tag, on `master` (2026-12-25), and so not in the `submission-v1` archive: the T-08 coverage and mutation gates, the T-09 performance figures, H2-04 Flyway migrations, S1-10 self-status, H2-07 idempotency keys, H2-08 database roles and the O6 learner id rule.
 
 None of the missing items is an assessment acceptance criterion; all are production-hardening extras the owner had added beyond the brief.

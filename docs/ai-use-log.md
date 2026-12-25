@@ -255,7 +255,7 @@ Not yet performed; to run after tests are green: `/code-review high`, `/simplify
 ## Entry 36: H2-08 database least privilege
 - **Prompt (summary):** An agent was asked to build H2-08 (Careful): a migrator role for DDL and a DML-only app role, both created by Compose, including tables added by later migrations, then to merge `master` and verify again.
 - **AI response summary:** `docker/postgres/roles.sql` (default privileges, hand-over of existing objects) with `init-roles.sh`; `DB_MIGRATOR_USER`/`DB_MIGRATOR_PASSWORD` used only by `Database.migrate`; `scripts/e2e.sh` generates the role passwords; `PostgresLeastPrivilegeTest` runs the real SQL file.
-- **Decision:** Edited. The first full run had one error, a bug in the new test (it deleted `offerings` before `registrations`, which the foreign key rejects); the test was fixed, not the grants. Then the `reviewer` run on PR #57 (no Critical) and CodeQL led to fixes: the concatenated SQL in the new test, a password that a failing `ALTER ROLE` would have reported, risky memberships of the app role not cleared on a rerun, equal role passwords now refused, the fallback-mode warning and stale docs. With `master` (H2-07) merged again, the suite gave `Tests run: 694, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met`, `BUILD SUCCESS`; `docker compose build api` succeeded and `bash scripts/e2e.sh` passed all three phases. The verification below is from before the review.
+- **Decision:** Edited, merged (PR #57). The first full run had one error, a bug in the new test (it deleted `offerings` before `registrations`, which the foreign key rejects); the test was fixed, not the grants. Then the `reviewer` run on PR #57 (no Critical) and CodeQL led to fixes: the concatenated SQL in the new test, a password that a failing `ALTER ROLE` would have reported, risky memberships of the app role not cleared on a rerun, equal role passwords now refused, the fallback-mode warning and stale docs. With `master` (H2-07) merged again, the suite gave `Tests run: 694, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met`, `BUILD SUCCESS`; `docker compose build api` succeeded and `bash scripts/e2e.sh` passed all three phases. The verification below is from before the review.
 - **Files:** `docker-compose.yml`, `docker/postgres/*`, `.env.example`, `scripts/e2e.sh`, `http/AppConfig.java`, `http/WaitlistApiApplication.java`, `persistence/Database.java`, tests, `README.md`, `docs/production-architecture.md`, handbook section 8.
 - **Verification (executed, after merging `master`):** `docker compose --profile test run --rm tests`: `Tests run: 656, Failures: 0, Errors: 0, Skipped: 0`, `BUILD SUCCESS`; `testdb` stopped. `docker compose build api` succeeded. `bash scripts/e2e.sh`: phases `Tests run: 11`, `1`, `1`, all without failures or skips, `e2e: PASSED (all three phases)`. Before the merge, the upgrade of an existing volume was rehearsed in a throwaway Compose project: the script ran twice, the data stayed, the migrator owned the objects and the app role's `CREATE TABLE` was refused. No smoke call (port 8080 shared).
 ## Entry 37: T-08b tests for surviving mutants
@@ -306,7 +306,30 @@ Not yet performed; to run after tests are green: `/code-review high`, `/simplify
 ## Entry 42: O6 learner ids reject control characters
 - **Prompt (summary):** Implement owner decision O6 (2026-12-25) and align the padding rule of learner ids with the token `sub` rule (Careful: domain and security). A second instruction merged `master` (H2-07) into the branch.
 - **AI response summary:** shared `model/LearnerIds` predicate used by both stores, the `Learner` record and the token verifier; shared, PostgreSQL and HTTP tests; docs and `openapi.yaml`; SQL in `docs/architecture.md` for ids stored earlier.
-- **Decision:** Pending owner review. The first full run failed one test that pinned the old rejection message; the test was updated. The merge kept both features and moved the H2-07 keyed operations to `LearnerIds.isValid`.
+- **Decision:** Edited, merged (PR #58). The first full run failed one test that pinned the old rejection message; the test was updated. The merge kept both features and moved the H2-07 keyed operations to `LearnerIds.isValid`.
 - **Files:** `model/LearnerIds`, `model/Learner`, both offering services, `security/JwtTokenVerifier`, `openapi.yaml`, tests, `README.md`, `docs/*`.
 - **Verification (executed):** on the merged tree with the review fixes (`5ddea2e`): `docker compose --profile test run --rm tests` gave `Tests run: 690, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`; `docker compose build api` exit 0; `bash scripts/e2e.sh` gave phase 1 `Tests run: 11`, phases 2 and 3 `Tests run: 1` each, no failures, `e2e: PASSED (all three phases)`. An earlier draft of this line stated the suite result before that run had finished; it was replaced with this output.
 - **Review follow-up:** learner lookup guarded for ids that break the rule, keyed requests with invalid ids pinned in the in-memory store test, documented rename SQL locks every affected offering.
+
+## Entry 43: CI mutation job and retries, T-08c, Jackson 3 CVE pin
+- **Prompt (summary):**
+  - #59: run PIT in the opt-in CI `mutation` job (still a placeholder), and stop transient Maven Central errors failing builds.
+  - #61 (T-08c): add tests for the PIT survivors left after T-08b.
+  - #60: fix the HIGH Jackson CVEs that failed the release Trivy scan.
+- **AI response summary:**
+  - #59: the `mutation` job runs the PIT profile and uploads its report; `.mvn/maven.config` retries 429 and 502 to 504; the image build keeps dependencies in a cached layer with a cache mount seeding it.
+  - #61: tests for promotion logging, readiness, the JWKS factory and the `DevTokenCli` usage line and one-minute lifetime. Four survivors accepted with reasons in the PR; 28 mutants in H2-07 code are listed as a follow-up.
+  - #60: `tools.jackson:jackson-bom` 3.1.10 imported in `dependencyManagement`.
+- **Decision:**
+  - #59: Accepted (merged, PR #59).
+  - #61: Accepted (merged, PR #61).
+  - #60: Accepted (merged, PR #60).
+- **Files:**
+  - #59: `.github/workflows/ci.yml`, `.mvn/maven.config`, `Dockerfile`, `docs/cicd.md`.
+  - #61: `DevTokenCliTest`, `JwtTokenVerifierJwksFactoryTest`, `InMemoryPromotionLogTest`.
+  - #60: `pom.xml`, `docs/implementation/README.md`.
+- **Verification (quoted from the PR bodies, not re-run for this entry):**
+  - #59: actionlint exit 0; a fake repository answering 429 then 502 was retried; PIT 353 of 365 killed; `Tests run: 647`, `BUILD SUCCESS`; image built; e2e passed. Not run on GitHub at PR time.
+  - #61: `Tests run: 690, Failures: 0, Errors: 0, Skipped: 0`, `BUILD SUCCESS`; PIT 394 of 426 killed (gate 75%).
+  - #60: `Tests run: 683`, 0 failures, `BUILD SUCCESS`; Trivy 0.70.0, 0 fixable CRITICAL or HIGH findings; e2e passed.
+- **Verification (executed for this documentation sync):** `docker compose --profile test run --rm tests` on `master` after PR #57 (`5ee1791`): `Tests run: 708, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`; `testdb` stopped and removed. No image build or end-to-end run (documentation only).

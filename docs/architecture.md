@@ -1,6 +1,6 @@
 # Architecture Document: Course Offering Waitlist Service
 
-Status: implemented and verified. Core, HTTP, PostgreSQL with Flyway migrations (H2-04), Docker and the authentication and authorization layer (S1-01 to S1-10) are built, with H2-01 to H2-06 and test layers T-01 to T-09; 647 automated tests pass in Docker (`Failures: 0, Errors: 0, Skipped: 0`, including the PostgreSQL suites), measured on 2026-12-25, `master` after PR #54. In progress: idempotency keys (H2-07) and database least privilege (H2-08).
+Status: implemented and verified. Core, HTTP, PostgreSQL with Flyway migrations (H2-04), Docker and the authentication and authorization layer (S1-01 to S1-10) are built, with H2-01 to H2-08, the O6 learner id rule and test layers T-01 to T-09; 708 automated tests pass in Docker (`Failures: 0, Errors: 0, Skipped: 0`, including the PostgreSQL suites), measured on 2026-12-25, `master` after PR #57.
 
 ## Table of Contents
 1. [Purpose and Scope](#1-purpose-and-scope)
@@ -289,25 +289,28 @@ Ordering columns: `queue_seq` (assigned on join, never changes: waitlist order) 
 - Domain model, two service implementations, HTTP adapter, PostgreSQL layer, migration, Docker image and Compose stack.
 - Authentication and authorization (S1-01 to S1-07): bearer JWT verification, RBAC + ownership through `AccessPolicy` and `SecuredWaitlistService`, RFC 9457 error bodies, bearer security and roles in `openapi.yaml`, `DevTokenCli`, `AUTH_*` configuration in Compose. The S1-08 review findings are tracked in [implementation/README.md](implementation/README.md) section 3.
 - Test layers T-01 to T-07 (JaCoCo report, unit gaps, contract validation of every HTTP exchange, jqwik property tests on both stores, PostgreSQL integration suite run through Testcontainers when no database URL is given, eleven ArchUnit rules), and the readiness probe `GET /v1/health/ready` (H2-02, public) and the CI, release, CodeQL and Dependabot workflows ([cicd.md](cicd.md)).
-- **647 automated tests** (`docker compose --profile test run --rm tests`, which runs `mvn -B verify`; `Tests run: 647, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`, 2026-12-25, `master` after PR #54), plus the end-to-end suite (`bash scripts/e2e.sh`: 11 + 1 + 1 tests):
+- Idempotency keys on enroll and drop (H2-07), database least privilege with separate migrator and app roles (H2-08), and learner ids that reject control characters and Unicode-space padding (O6).
+- **708 automated tests** (`docker compose --profile test run --rm tests`, which runs `mvn -B verify`; `Tests run: 708, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`, 2026-12-25, `master` after PR #57), plus the end-to-end suite (`bash scripts/e2e.sh`: 11 + 1 + 1 tests):
 
 | Group | Tests |
 |---|---|
-| Shared domain suite on the in-memory store (38: 20 original, 14 paging and summary, 4 self-status) plus 3 in-memory-specific tests | 41 |
-| Shared domain suite on PostgreSQL (the same 38) | 38 |
+| Shared domain suite on the in-memory store (40: 20 original, 14 paging and summary, 4 self-status, 2 learner id rule) plus 3 in-memory-specific tests | 43 |
+| Shared domain suite on PostgreSQL (the same 40) plus 1 PostgreSQL-specific test | 41 |
 | Model-based properties (5 properties on each store: in-memory 1,000 tries, PostgreSQL 100) | 10 |
+| Idempotency keys (`InMemoryIdempotentOfferingServiceTest` 12, `PostgresIdempotentOfferingServiceTest` 13, `IdempotencyHttpTest` 9) | 34 |
 | PostgreSQL integration (`PostgresPersistenceTest` 14, `PostgresRollbackFailureTest` 3, which fakes JDBC) and readiness (`PostgresReadinessTest` 6, `ReadinessHttpTest` 7, `ReadinessPostgresHttpTest` 2) | 32 |
-| HTTP integration with real tokens (`WaitlistHttpApiTest` 50, `RequestIdAccessLogHttpTest` 13, `TelemetryHttpTest` 9, `PagingParametersTest` 33), every exchange contract-validated | 105 |
+| Database least privilege (`PostgresLeastPrivilegeTest`) | 6 |
+| HTTP integration with real tokens (`WaitlistHttpApiTest` 52, `RequestIdAccessLogHttpTest` 13, `TelemetryHttpTest` 9, `PagingParametersTest` 33), every exchange contract-validated | 107 |
 | Contract (`ContractCoverageTest`) | 9 |
-| Logging (`JsonLogFormatterTest` 13, `JsonLoggingTest` 4, `RequestContextTest` 4, `RequestIdsTest` 4, `JsonLogFormatterTraceTest` 3) | 28 |
+| Logging (`JsonLogFormatterTest` 13, `JsonLoggingTest` 4, `RequestContextTest` 4, `RequestIdsTest` 4, `JsonLogFormatterTraceTest` 3) and promotion logging (`InMemoryPromotionLogTest` 3) | 31 |
 | Observability (`TelemetryTest` 15, `SecuredWaitlistServiceTracingTest` 7) | 22 |
 | Architecture (`ArchitectureTest`, 14 ArchUnit tests) | 14 |
-| HTTP unit (`HttpStatusMapperTest` 12, `JsonTest` 20, `PathDecodeTest` 7, `AppConfigTest` 16) | 55 |
+| HTTP unit (`HttpStatusMapperTest` 12, `JsonTest` 20, `PathDecodeTest` 7, `AppConfigTest` 23) | 62 |
 | Model records and demo CLI | 28 |
-| Security (`JwtTokenVerifierTest` 152, `DevTokenCliTest` 45, `SecuredWaitlistServiceTest` 34, `LogSanitizerTest` 13, `RoleTest` 11, `AccessPolicyTest` 10) | 265 |
-| **Total** | **647** |
+| Security (`JwtTokenVerifierTest` 152, `DevTokenCliTest` 45, `SecuredWaitlistServiceTest` 34, `LogSanitizerTest` 13, `RoleTest` 11, `AccessPolicyTest` 10, `JwtTokenVerifierJwksFactoryTest` 4) | 269 |
+| **Total** | **708** |
 
-- JaCoCo coverage gate at `verify` (T-08): line 92.8% (1,470 of 1,584), branch 92.7% (774 of 835) in the same run. PIT mutation testing is an on-demand profile (threshold 75), not run by CI.
+- JaCoCo coverage gate at `verify` (T-08): line 93.5% (1,666 of 1,782), branch 92.5% (839 of 907) in the same run. PIT mutation testing is an on-demand profile (threshold 75); CI runs it only in the opt-in `mutation` job.
 - The earlier figure of 46 tests was the domain, HTTP and PostgreSQL core; the shared domain suite is unchanged and still passes on both stores. The core was also smoke-tested by hand (including state surviving an API container restart); the authenticated smoke sequence is in the root README.
 - Not yet done: `/code-review` and `/simplify` passes beyond the S1-08 security review.
 
@@ -511,12 +514,15 @@ curl localhost:8080/v1/offering                                 -H "Authorizatio
 ## 22. Status-at-a-Glance
 | Area | Status | Evidence |
 |---|---|---|
-| Domain behavior (F1-F7) | Done | Shared suite passes on both implementations (41 in-memory, 38 PostgreSQL tests) and as 10 property runs against a reference model |
-| HTTP API and contract (F8) | Done | 50 HTTP API tests and 9 contract tests; every exchange validated against `openapi.yaml`; `ContractCoverageTest` produces every documented response |
-| PostgreSQL (F9) | Done | 38 shared tests plus 14 persistence tests against postgres:16 (restart, drift, migration, two-instance bursts, outage, backstop) |
+| Domain behavior (F1-F7) | Done | Shared suite passes on both implementations (43 in-memory, 41 PostgreSQL tests) and as 10 property runs against a reference model |
+| HTTP API and contract (F8) | Done | 52 HTTP API tests and 9 contract tests; every exchange validated against `openapi.yaml`; `ContractCoverageTest` produces every documented response |
+| PostgreSQL (F9) | Done | 40 shared tests plus 14 persistence tests against postgres:16 (restart, drift, migration, two-instance bursts, outage, backstop) |
 | Docker (F10) | Done | Image builds (`docker compose build api`); compose stack and containerized tests green; CI builds the image and smoke-tests it |
-| Authentication / RBAC (F12) | Done (S1-01 to S1-09) | 265 security unit tests, HTTP tests for every role, ordering and path-segment case. Open: production identity provider (O1). S1-08 review: no Critical findings, fixes merged |
+| Authentication / RBAC (F12) | Done (S1-01 to S1-09) | 269 security unit tests, HTTP tests for every role, ordering and path-segment case. Open: production identity provider (O1). S1-08 review: no Critical findings, fixes merged |
 | Learner self-status (S1-10) | Done | Owner action O2 approved 2026-12-25 |
+| Idempotency keys on enroll and drop | Done (H2-07) | 34 tests on both stores and over HTTP; a gateway rate limit is required before production (O5) |
+| Database least privilege | Done (H2-08) | `PostgresLeastPrivilegeTest`, 6 tests |
+| Learner id rule | Done (O6) | Shared, PostgreSQL and HTTP tests |
 | Architecture rules | Done (T-06) | 14 architecture tests (layering, logging and observability rules) |
 | Paginated waitlist and summary | Done (H2-01) | Keyset on `queue_seq` (PostgreSQL), stable join numbers (in-memory) |
 | End-to-end suite on the built image | Done (T-07) | `scripts/e2e.sh`: two API containers, one database, a restart; 13 tests |
@@ -529,6 +535,7 @@ curl localhost:8080/v1/offering                                 -H "Authorizatio
 ## 23. Change Record
 | Date | Change |
 |---|---|
+| 2026-12-25 | Synced after H2-07, H2-08, O6, T-08c, the Jackson 3 pin and the CI mutation job: 708 tests, line 93.5%, branch 92.5% (`master` after PR #57). Docs only |
 | 2026-12-25 | Synced after S1-10, H2-04, T-08 and T-09: 647 tests, line 92.8%, branch 92.7% (`master` after PR #54) | Docs only |
 | 2026-12-13 | Final submission sync: 623 tests, line 91.9%, branch 92.6%; H2-01, H2-03, H2-05 and T-07 recorded; only T-08 and T-09 remain unbuilt | Docs only |
 | 2026-12-13 | Submission refresh (SUB-01): test figures from a real run (464 tests, line 90.8%, branch 92.2%), T-06 ArchUnit rules and H2-02 readiness recorded, unbuilt items (T-07, T-08, H2-01) listed as not done. | Docs only |

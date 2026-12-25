@@ -8,18 +8,18 @@ Status: **Implemented.** Designed here and built by milestone T in `docs/impleme
 - Make the suite trustworthy: no sleeps, no shared state between tests, no skipped PostgreSQL tests, and measured coverage and mutation scores.
 - Tests are an assessment deliverable ("focused automated tests"), so this milestone carries none of the scope risk of the extra layers (submission.md section 4).
 
-## 2. Current state (647 tests, `Failures: 0, Errors: 0, Skipped: 0`; real run on 2026-12-25, `master` after PR #54)
+## 2. Current state (708 tests, `Failures: 0, Errors: 0, Skipped: 0`; real run on 2026-12-25, `master` after PR #57)
 | Level | What exists | Gap |
 |---|---|---|
-| Unit | `model` records (27), `HttpStatusMapper` (12), `Json` (20), path decoding (7), `AppConfig` (16), demo CLI (1); security: `AccessPolicyTest` (10), `RoleTest` (11), `LogSanitizerTest` (13), `JwtTokenVerifierTest` (152), `DevTokenCliTest` (45), `SecuredWaitlistServiceTest` (34) | None known against 6.1 |
-| Domain behaviour | Abstract `CourseOfferingServiceTest`, 38 tests (20 original, 14 paging and summary, 4 self-status), run on both stores, and 3 in-memory-specific tests (41 + 38) | Example-based; the property level below adds generated sequences |
+| Unit | `model` records (27), `HttpStatusMapper` (12), `Json` (20), path decoding (7), `AppConfig` (23), demo CLI (1); security: `AccessPolicyTest` (10), `RoleTest` (11), `LogSanitizerTest` (13), `JwtTokenVerifierTest` (152), `DevTokenCliTest` (45), `SecuredWaitlistServiceTest` (34), `JwtTokenVerifierJwksFactoryTest` (4) | None known against 6.1 |
+| Domain behaviour | Abstract `CourseOfferingServiceTest`, 40 tests (20 original, 14 paging and summary, 4 self-status, 2 learner id rule), run on both stores, with 3 in-memory and 1 PostgreSQL-specific tests (43 + 41); abstract `IdempotentOfferingServiceTest` (12 in-memory, 13 PostgreSQL); `InMemoryPromotionLogTest` (3) | Example-based; the property level below adds generated sequences |
 | Property | 5 jqwik properties on each store (in-memory 1,000 tries, PostgreSQL 100) against `ReferenceOffering` (T-03) | Sequential only; concurrency is covered by the shared suite, T-04 T-07 |
-| PostgreSQL integration | `PostgresPersistenceTest` (14), `PostgresRollbackFailureTest` (3, faked JDBC): restart, definition drift, migration, two-instance bursts, store unavailable, key backstop (T-04) | Uses the Compose `testdb`, or Testcontainers when `TEST_DATABASE_URL` is unset (H2-06) |
-| HTTP integration | `WaitlistHttpApiTest` (50), `RequestIdAccessLogHttpTest` (13), `TelemetryHttpTest` (9), `PagingParametersTest` (33), real in-process server with real signed tokens, every exchange validated against `openapi.yaml` | End-to-end against the built image is T-07 |
+| PostgreSQL integration | `PostgresPersistenceTest` (14), `PostgresRollbackFailureTest` (3, faked JDBC), `PostgresLeastPrivilegeTest` (6): restart, definition drift, migration, two-instance bursts, store unavailable, key backstop (T-04), app role DML only (H2-08) | Uses the Compose `testdb`, or Testcontainers when `TEST_DATABASE_URL` is unset (H2-06) |
+| HTTP integration | `WaitlistHttpApiTest` (52), `RequestIdAccessLogHttpTest` (13), `TelemetryHttpTest` (9), `PagingParametersTest` (33), `IdempotencyHttpTest` (9), real in-process server with real signed tokens, every exchange validated against `openapi.yaml` | End-to-end against the built image is T-07 |
 | Contract | `ContractCoverageTest` (9): spec validity, examples, negative self-test, every documented (method, path, status) produced by a scenario (T-05) | None known |
 | Architecture | `ArchitectureTest` (14 tests: the eleven T-06 rules, plus the `logging` and `observability` rules added by H2-05 and H2-03) | None known |
 | End-to-end | `scripts/e2e.sh` (T-07): the built image, two API containers on one database, three phases with a restart; 13 tests; plus the CI smoke on the built image | None known |
-| Quality measures | JaCoCo gate at `verify` (line 92.8%, branch 92.7%); on-demand PIT `mutation` profile (T-08) | CI does not run PIT |
+| Quality measures | JaCoCo gate at `verify` (line 93.5%, branch 92.5%); on-demand PIT `mutation` profile (T-08) | CI runs PIT only in the opt-in `mutation` job |
 
 ## 3. Test levels
 | Level | Proves | Runs against | Naming and place | Runner | Task |
