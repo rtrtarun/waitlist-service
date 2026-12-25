@@ -210,6 +210,34 @@ Not yet performed; to run after tests are green: `/code-review high`, `/simplify
 - **Files:** `VERSION`, `pom.xml`, `docs/releases/0.3.0.md`, `docs/submission.md`, `docs/implementation/README.md`, `docs/ai-use-log.md`.
 - **Verification (executed):** release run: version, gate (test, image, e2e), publish, scan, verify-published and release all `success`. The zip result is recorded in the pull request that merged this entry and in the final report.
 
+## Entry 30: T-08 coverage gate and mutation profile
+- **Prompt (summary):** Dispatch T-08 to the `implementer` agent: the JaCoCo gate and the PIT `mutation` profile of test-strategy 6.8.
+- **AI response summary:** JaCoCo `check` at `verify` (bundle line 0.85, branch 0.75; `service`, `security` and `model` branch 0.90) and a `mutation` profile (pitest-maven 1.31.1, pitest-junit5-plugin 1.2.3, threshold 75). PIT: 345 mutants, 326 killed, 4 timed out, 11 survived, 4 not covered (about 95.7%). Survivors include the removal of the `requirePrincipal` call in `SecuredWaitlistService`; follow-up T-08b is in progress.
+- **Decision:** Accepted (merged, PR #43). The surviving mutants are not all listed here with reasons, which test-strategy 6.8 asks for.
+- **Files:** `pom.xml`; this log and handbook sections 7 and 8.
+- **Verification (reported by the implementer, not re-run for this entry):** local run `Tests run: 623, Failures: 0, Errors: 0, Skipped: 0`, "All coverage checks have been met"; bundle line 91.9%, branch 92.6%; line/branch `service` 97.5/94.6, `security` 95.9/96.4, `model` 100/98.6. The PIT figures come from `mutations.xml`; the threshold check itself was not observed because the client timed out.
+
+## Entry 31: Keep the original error when a PostgreSQL rollback fails
+- **Prompt (summary):** Fix the rollback-masking gap of handbook section 3 (found in the T-04 review) in `PostgresCourseOfferingService`.
+- **AI response summary:** `inTransaction` and `ensureOffering` attach a failing rollback to the original error with `addSuppressed`; a missing offering row throws `OfferingStoreException`. New `PostgresRollbackFailureTest` (3 tests, faked JDBC). `Database.migrate` is left to H2-04 (PR #46).
+- **Decision:** Accepted (merged, PR #44).
+- **Files:** `persistence/PostgresCourseOfferingService.java`, `persistence/PostgresRollbackFailureTest.java`; handbook section 3.
+- **Verification (executed):** CI on PR #44: `test`, `e2e`, `image` and CodeQL passed.
+
+## Entry 32: One CI concurrency group per pull request
+- **Prompt (summary):** Checks on open pull requests were showing as cancelled; find the cause and fix it.
+- **AI response summary:** CI and CodeQL put every non-Dependabot pull request into one shared `latest-pr` group, so a push to any of them cancelled the checks of the others. The group is now per pull request (per ref for branch pushes).
+- **Decision:** Accepted; per-pull-request groups were the owner decision of 2026-12-25 (merged, PR #47).
+- **Files:** `.github/workflows/ci.yml`, `.github/workflows/codeql.yml`, `docs/cicd.md`, `docs/implementation/README.md`.
+- **Verification (executed):** checks on PR #47: `test`, `e2e`, `image`, `analyze` and CodeQL passed.
+
+## Entry 33: H2-04 Flyway migrations, with review fixes
+- **Prompt (summary):** Dispatch H2-04 (Careful) to the `implementer` agent: replace `schema.sql` with Flyway (V1 baseline, V2 audit columns), baseline existing databases. A second run merged `master`, fixed the CodeQL concatenated-SQL alerts and addressed the `reviewer` findings.
+- **AI response summary:** Flyway 12.11.0 behind the existing advisory lock; `baselineVersion` 0. Review: no Critical findings. Fixed: Flyway logged the JDBC URL at INFO (`org.flywaydb` now WARNING in `JsonLogging`); `migrate` takes only a `HikariDataSource` and wraps every failure; `lock_timeout` in V2; stronger pre-Flyway, mixed-version and unreachable-store tests; docs. Not done: a deadline for the advisory lock wait (optional).
+- **Decision:** Edited. The first draft was not kept as written: it logged the URL and had a non-pool fallback that contradicted its own comment. While fixing, the new unreachable-store check showed Flyway's connection error quotes the URL, so the lock connection is opened first with `DriverManager`. A first rerun failed with a V2 checksum mismatch because the worktree's test database still held the earlier V2; the container was recreated.
+- **Files:** `pom.xml`, `persistence/Database.java`, `logging/JsonLogging.java`, `db/migration/*`, `PostgresPersistenceTest`, `README.md`, `docs/*`.
+- **Verification (executed):** `docker compose --profile test run --rm tests`: `Tests run: 630, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met`, `BUILD SUCCESS`. `docker compose build api` succeeded. `bash scripts/e2e.sh`: phases `Tests run: 11`, `1`, `1`, all without failures or skips, `e2e: PASSED (all three phases)`. No smoke call (port 8080 shared).
+
 ## Entry 34: S1-10 learner self-status
 - **Prompt (summary):** The owner approved O2. An agent was asked to build S1-10 exactly as security-design 13 specifies (Careful task), then to fix the reviewer's Minor findings.
 - **AI response summary:** `GET /v1/offering/enrollments/{learnerId}` under the enroll and drop ownership rule, an additive `statusOf` read in both stores, `openapi.yaml`, shared, security, HTTP and contract tests. Review: no Critical or Major findings; it agreed with the four choices the design leaves open. The Minor findings (documentation gaps and missing tests, and a concurrency test whose reads might not overlap the drop) were fixed.

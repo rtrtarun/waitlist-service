@@ -42,7 +42,7 @@ Out of scope: course catalog, multiple offerings or terms, payments, token issui
 | [04-architecture-contract.md](04-architecture-contract.md) | The fixed Java contract (types, evaluation order, invariants) |
 | [design-spec.md](design-spec.md) | Proportionate design specification and test traceability |
 | `src/main/resources/openapi/openapi.yaml` | Published HTTP contract (served at `GET /v1/openapi.yaml`) |
-| `src/main/resources/db/schema.sql` | Published database schema |
+| `src/main/resources/db/migration/` | Database schema as Flyway scripts: V1 baseline, V2 audit columns |
 | [ai-use-log.md](ai-use-log.md) | AI prompt/use record and verification evidence |
 | [security-design.md](security-design.md) | Authentication and authorization design (RBAC + ownership), error contract, test plan |
 | [implementation/README.md](implementation/README.md) | Task backlog (S1, T, H2, SUB), rules, brief template, progress, departures |
@@ -158,7 +158,7 @@ Runtime selection: `DATABASE_URL` set -> PostgreSQL; unset -> in-memory.
 | `InMemoryLearnerDirectory` | service | `ConcurrentHashMap` learner store |
 | `PostgresCourseOfferingService` | persistence | One transaction per operation, `FOR UPDATE` on the offering row, single `registrations` table |
 | `PostgresLearnerDirectory` | persistence | JDBC learner store; reads on the caller's connection inside offering transactions |
-| `Database` | persistence | HikariCP pool; idempotent migration under an advisory lock |
+| `Database` | persistence | HikariCP pool; Flyway migrations under an advisory lock |
 | `OfferingStoreException` | persistence | Unexpected persistence failure (transaction already rolled back) |
 | `WaitlistHttpServer` | http | Routing, path decoding, bearer authentication (401), method check (405), one `SecuredWaitlistService` call per request, 403 mapping, problem+json errors, contract serving. Holds no policy |
 | `HttpStatusMapper` | http | Domain status -> HTTP status (checked against the OpenAPI file by a test) |
@@ -231,13 +231,13 @@ sequenceDiagram
 The in-memory implementation performs the same steps under its `ReentrantLock`, scanning an `Iterator` and calling `it.remove()` for the promoted learner only.
 
 ### 10.3 Startup
-Read environment (`AppConfig.fromEnv`) -> build the token verifier (`JwtTokenVerifier.fromConfig`; fails fast, before any database work, naming the variable and never the value) -> create pool -> `Database.migrate` (advisory-locked, idempotent) -> create service (insert/verify offering row) -> wrap it in `SecuredWaitlistService` -> start HTTP server -> register shutdown hook (stop server, close pool). Startup prints the auth mode and issuer (never the secret) and the store in use to standard output.
+Read environment (`AppConfig.fromEnv`) -> build the token verifier (`JwtTokenVerifier.fromConfig`; fails fast, before any database work, naming the variable and never the value) -> create pool -> `Database.migrate` (Flyway, advisory-locked) -> create service (insert/verify offering row) -> wrap it in `SecuredWaitlistService` -> start HTTP server -> register shutdown hook (stop server, close pool). Startup prints the auth mode and issuer (never the secret) and the store in use to standard output.
 
 ## 11. The Data Contracts
 | Contract | Location | Guarantee |
 |---|---|---|
 | HTTP | `openapi.yaml` (OpenAPI 3.0.3), served at `/v1/openapi.yaml` | Routes, statuses, media types, schemas, the bearer security scheme and roles per operation. Tests assert every route, enum value and mapped status appears in the file; every HTTP test exchange is validated against it; `ContractCoverageTest` ties every documented (method, path, status) to a scenario that produces it |
-| Database | `db/schema.sql` | `PRIMARY KEY (offering_id, learner_id)` (uniqueness and disjointness); `CHECK state IN (...)`; `CHECK (state='ENROLLED') = (enrolled_seq IS NOT NULL)`; `capacity >= 1` |
+| Database | `db/migration/` | `PRIMARY KEY (offering_id, learner_id)` (uniqueness and disjointness); `CHECK state IN (...)`; `CHECK (state='ENROLLED') = (enrolled_seq IS NOT NULL)`; `capacity >= 1` |
 | Java | `api` + `model` packages | Records validate in compact constructors; results are immutable |
 
 HTTP status mapping:
@@ -295,7 +295,6 @@ Ordering columns: `queue_seq` (assigned on join, never changes: waitlist order) 
 | Medium | Multiple offerings (`/v1/offerings/{id}/...`) | Schema already keys by `offering_id` |
 | Medium | Outbox table + notifications on promotion | At-least-once delivery without dual writes |
 | Medium | Lock-wait and promotion-latency metrics (counts, request latency and pool metrics are done, H2-03) | Operability |
-| Low | Versioned migrations (Flyway/Liquibase) | Current script is create-if-not-exists only |
 | Low | Status read takes the exclusive offering row lock on PostgreSQL; consider a single-statement read or `FOR SHARE` | Status polling queues with writers (S1-10) |
 | Low | Indexed waitlist position | O(W) position lookups (paginated reads are done, H2-01) |
 
@@ -419,7 +418,7 @@ Every transition that is not a success leaves state unchanged (failure atomicity
 | Fail-fast configuration | Offering definition check and auth configuration check on startup | Prevents silent invariant drift and an API running without working authentication |
 | Application service (guard) | `SecuredWaitlistService` around the domain services | Policy enforced once, outside the verified core and outside the HTTP adapter |
 | Default deny, central policy | `AccessPolicy` (one grant table) behind `SecuredWaitlistService`; public routes only via an explicit allow-list | A new route is protected unless it is deliberately made public |
-| Idempotent migration | `schema.sql` under an advisory lock | Safe concurrent starts |
+| Versioned migration | Flyway (V1 baseline, V2 audit columns, `baselineVersion` 0 for pre-Flyway databases) under an advisory lock | Schema history is recorded; safe concurrent starts |
 
 Deliberately not used: strategy/policy engine, observer/event bus, singleton, ORM, dependency-injection framework.
 
@@ -492,7 +491,8 @@ curl localhost:8080/v1/offering                                 -H "Authorizatio
 | Coverage and mutation gates | Not built for submission | T-08 (JaCoCo is a report only) |
 | Code review / simplify passes | Partly done | Reviewer agent on the careful S1 and T tasks; no `/simplify` pass yet |
 | OTLP logs, metrics and traces | Done (H2-03) | OpenTelemetry Java agent plus API, off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set |
-| Migration tooling, notifications | Not started | Roadmap (H2) |
+| Migration tooling (Flyway) | Done | H2-04: fresh, pre-Flyway and concurrent-start migration tests |
+| Notifications | Not started | Roadmap (H2) |
 
 ## 23. Change Record
 | Date | Change |

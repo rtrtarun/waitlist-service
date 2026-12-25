@@ -68,8 +68,10 @@ Risk, stated plainly: an assessor grading strictly against the scope boundaries 
 |---|---|
 | T-09 performance figures | No latency target in the brief |
 | ~~H2-03 metrics and OTLP export~~ | Built anyway at the owner's request (section 7) |
-| H2-04 Flyway, H2-08 DB roles | Schema is small and stable; current migration is idempotent and locked |
-| H2-07 idempotency keys, S1-10 self-status | Wait for owner actions O5 and O2 |
+| ~~H2-04 Flyway~~ | Built: versioned migrations V1 (baseline) and V2 (audit columns) |
+| H2-08 DB roles | Schema is small and stable; migrations are versioned and locked |
+| H2-07 idempotency keys | Owner action O5 approved 2026-12-25; built after submission |
+| S1-10 self-status | Owner action O2 approved 2026-12-25; built after submission (PR #51) |
 
 ## 6. Submission tasks
 Defined in `docs/implementation/README.md` section 4, milestone SUB:
