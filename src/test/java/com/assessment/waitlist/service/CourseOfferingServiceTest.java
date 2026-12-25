@@ -364,35 +364,35 @@ public abstract class CourseOfferingServiceTest {
             service.enroll(id);
         }
         ExecutorService pool = Executors.newFixedThreadPool(2);
-        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch reading = new CountDownLatch(1);
         try {
+            // The drop starts only once the reader has read, and the reader keeps reading until the drop has finished.
             Future<?> dropper = pool.submit(() -> {
-                start.await();
+                reading.await();
                 return service.drop("s1");
             });
-            Future<List<RegistrationStatus>> reader = pool.submit(() -> {
-                start.await();
-                List<RegistrationStatus> seen = new ArrayList<>();
-                for (int i = 0; i < 50; i++) {
-                    seen.add(service.statusOf("s3"));
-                }
-                return seen;
+            Future<?> reader = pool.submit(() -> {
+                boolean promoted = false;
+                boolean dropDone;
+                do {
+                    dropDone = dropper.isDone(); // sampled before the read: the last read starts after the drop
+                    RegistrationStatus s = service.statusOf("s3");
+                    if (s.state() == RegistrationState.ENROLLED) {
+                        promoted = true;
+                    } else {
+                        assertFalse(promoted, "a promoted learner was seen waiting again");
+                        assertEquals(waitlisted("s3", 1), s);
+                    }
+                    assertFalse(dropDone && !promoted, "a read after the drop did not see the promotion");
+                    reading.countDown();
+                } while (!dropDone);
+                return null;
             });
-            start.countDown();
+            reader.get(30, TimeUnit.SECONDS);
             dropper.get(30, TimeUnit.SECONDS);
-            boolean promoted = false;
-            for (RegistrationStatus s : reader.get(30, TimeUnit.SECONDS)) {
-                if (s.state() == RegistrationState.ENROLLED) {
-                    promoted = true;
-                } else {
-                    assertFalse(promoted, "a promoted learner was seen waiting again");
-                    assertEquals(waitlisted("s3", 1), s);
-                }
-            }
         } finally {
             pool.shutdownNow();
         }
-        assertEquals(status("s3", RegistrationState.ENROLLED), service.statusOf("s3"));
     }
 
     @Test

@@ -476,6 +476,8 @@ class SecuredWaitlistServiceTest {
         assertOneErrorLine("access decision subject=\"x\" operation=SUMMARY target=- outcome=ERROR");
         assertSame(boom, assertThrows(IllegalStateException.class, () -> s.putLearner(ADMIN, "n", Set.of())));
         assertOneErrorLine("access decision subject=\"x\" operation=PUT_LEARNER target=\"n\" outcome=ERROR");
+        assertSame(boom, assertThrows(IllegalStateException.class, () -> s.status(LEARNER_A, "a")));
+        assertOneErrorLine("access decision subject=\"a\" operation=STATUS target=\"a\" outcome=ERROR");
     }
 
     @Test
