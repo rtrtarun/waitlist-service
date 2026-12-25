@@ -53,7 +53,7 @@ public interface CourseOfferingService {
      * The learner directory is not consulted.
      *
      * @return state {@code ENROLLED}, {@code WAITLISTED}, {@code NOT_PRESENT}, or {@code INVALID_REQUEST} (nothing
-     *         read; checked before any lock or query) for a null, blank or untrimmed id
+     *         read; checked before any lock or query) for an id that breaks the learner id rule (null included)
      */
     RegistrationStatus statusOf(String learnerId);
 }

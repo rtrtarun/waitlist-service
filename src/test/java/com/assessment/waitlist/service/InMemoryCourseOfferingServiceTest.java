@@ -79,10 +79,10 @@ class InMemoryCourseOfferingServiceTest extends CourseOfferingServiceTest {
 
     @Test
     void promotionLogsCarryNoLearnerIdsAndNoStackTraces() {
-        // ids may hold an inner newline; the domain log must neither carry them nor a throwable
-        String dropped = "drop\nSPLIT-1";
-        String bad = "bad\nSPLIT-2";
-        String good = "good\nSPLIT-3";
+        // ids may hold a line separator (not a control character); the domain log must carry neither them nor a throwable
+        String dropped = "drop\u2028SPLIT-1";
+        String bad = "bad\u2028SPLIT-2";
+        String good = "good\u2028SPLIT-3";
         eligible(dropped, bad, good);
         AtomicBoolean directoryDown = new AtomicBoolean(false);
         CourseOfferingService svc = new InMemoryCourseOfferingService(

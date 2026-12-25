@@ -45,7 +45,8 @@ public abstract class CourseOfferingServiceProperties {
     private static final int MAX_LEARNERS = 8;
     private static final String EM_SPACE = Character.toString(0x2003); // Unicode whitespace: blank, and stripped
     private static final List<String> INVALID_IDS =
-            List.of("", " ", "\t", "\n", EM_SPACE, " s1", "s1 ", " s1 ", "\ts2", "s2" + EM_SPACE);
+            List.of("", " ", "\t", "\n", EM_SPACE, " s1", "s1 ", " s1 ", "\ts2", "s2" + EM_SPACE,
+                    "s\n1", "s\u007F1", "s\u00851", "\u00A0s1", "s1\u00A0");
 
     /** The shared suite's invariant check, reused rather than re-implemented (test-strategy section 4, item 4). */
     private static final CourseOfferingServiceTest SHARED_SUITE = new CourseOfferingServiceTest() {

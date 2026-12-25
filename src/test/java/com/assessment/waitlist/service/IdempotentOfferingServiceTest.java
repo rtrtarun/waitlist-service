@@ -152,6 +152,13 @@ public abstract class IdempotentOfferingServiceTest {
         executed(enroll(" a ", "k1"));
         executed(drop(" a ", "k1"));
         executed(drop(" a ", "k1"));
+        for (String bad : new String[] {"a\nb", "\u00A0a"}) {
+            executed(enroll(bad, "k2"));
+            executed(enroll(bad, "k2"));
+            executed(drop(bad, "k3"));
+            executed(drop(bad, "k3"));
+        }
+        assertEquals(List.of(), service.getSnapshot().enrolledIds());
     }
 
     @Test

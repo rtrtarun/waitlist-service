@@ -4,8 +4,8 @@ import java.util.Set;
 
 public record Learner(String learnerId, Set<String> completedCourses) {
     public Learner {
-        if (learnerId == null || learnerId.isBlank() || !learnerId.equals(learnerId.strip())) {
-            throw new IllegalArgumentException("learnerId must be non-blank with no leading/trailing whitespace.");
+        if (!LearnerIds.isValid(learnerId)) {
+            throw new IllegalArgumentException(LearnerIds.RULE);
         }
         if (completedCourses == null) {
             throw new IllegalArgumentException("completedCourses must not be null.");

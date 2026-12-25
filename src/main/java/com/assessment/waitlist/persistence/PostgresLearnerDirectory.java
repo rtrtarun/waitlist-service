@@ -2,6 +2,7 @@ package com.assessment.waitlist.persistence;
 
 import com.assessment.waitlist.api.LearnerRegistry;
 import com.assessment.waitlist.model.Learner;
+import com.assessment.waitlist.model.LearnerIds;
 import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -78,6 +79,9 @@ public final class PostgresLearnerDirectory implements LearnerRegistry {
 
     /** Reads on the caller's connection so the offering transaction never needs a second pooled connection. */
     Optional<Learner> find(Connection c, String learnerId) throws SQLException {
+        if (!LearnerIds.isValid(learnerId)) {
+            return Optional.empty(); // also a row stored before O6, which Learner would refuse to construct
+        }
         try (PreparedStatement ps = c.prepareStatement("SELECT completed_courses FROM learners WHERE learner_id = ?")) {
             ps.setString(1, learnerId);
             try (ResultSet rs = ps.executeQuery()) {
