@@ -22,7 +22,7 @@ Status (2026-12-13): the **domain core, HTTP API, PostgreSQL store, Docker packa
 > 5. [submission.md](docs/submission.md): acceptance criteria traced to tests, scope departures, and what is **not** built (section 7)
 > 6. Everything else.
 >
-> To run the tests (Docker only, no local JDK): copy `.env.example` to `.env`, set `POSTGRES_PASSWORD`, `DB_APP_PASSWORD`, `DB_MIGRATOR_PASSWORD` and `AUTH_HMAC_SECRET` to your own values, then `docker compose --profile test run --rm tests` (623 tests expected). To run the API: `docker compose up -d --build`; the token and `curl` steps are in the quick start below.
+> To run the tests (Docker only, no local JDK): copy `.env.example` to `.env`, set `POSTGRES_PASSWORD`, `DB_APP_PASSWORD`, `DB_MIGRATOR_PASSWORD` and `AUTH_HMAC_SECRET` to your own values, then `docker compose --profile test run --rm tests` (694 tests expected). To run the API: `docker compose up -d --build`; the token and `curl` steps are in the quick start below.
 
 ---
 
