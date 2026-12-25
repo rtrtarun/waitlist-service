@@ -226,5 +226,6 @@ Record here any place where the implementation intentionally differs from a desi
 - H2-07, contract: new problem code `IDEMPOTENCY_KEY_REUSED`; PUT 400 and 422 and DELETE 400 document both `application/json` and `application/problem+json`, which security-design 7 does not foresee.
 - Readiness test flake (PR #53), detail: `ReadinessPostgresHttpTest.aHangingStoreAnswers503WithinTheBound` timed contract validation too, whose first use loads the OpenAPI file, and failed on a cold CI runner just past the 3.5 s bound. It now times only the HTTP exchange and validates afterwards; the bound is unchanged.
 - Release image fix (PR #54), detail: the runtime stage deletes the unused `/usr/bin/pebble` from the base image (5 HIGH Go stdlib findings), and `release.yml` sets `no-cache-filters: runtime`, because a cached `apt-get upgrade` layer kept `passwd` and `login.defs` at a vulnerable version after the fix was published (cicd.md).
+- Dependencies (rule 9): Jackson 3 BOM pinned to 3.1.10 for CVE fixes in Flyway's transitive jackson-core/databind.
 - O6, detail: the learner id rule is in `model.LearnerIds`; the token verifier delegates its padding check to it.
 - O6, existing data: ids stored before the change are not migrated and the API refuses them; removal is a rename by SQL, then a drop through the API (architecture.md). Promotion still promotes them.
