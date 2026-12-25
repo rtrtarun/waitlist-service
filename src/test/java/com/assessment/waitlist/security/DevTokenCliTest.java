@@ -104,6 +104,7 @@ class DevTokenCliTest {
     @Test
     void defaultLifetimeIsSixtyMinutesAndTheThirdArgumentOverridesIt() throws ParseException {
         assertEquals(Duration.ofMinutes(60), lifetime(run(env(), "ada", "LEARNER").token()));
+        assertEquals(Duration.ofMinutes(1), lifetime(run(env(), "ada", "LEARNER", "1").token()));
         assertEquals(Duration.ofMinutes(5), lifetime(run(env(), "ada", "LEARNER", "5").token()));
         assertEquals(Duration.ofMinutes(1440), lifetime(run(env(), "ada", "LEARNER", "1440").token()));
     }
@@ -258,6 +259,7 @@ class DevTokenCliTest {
         assertEquals(2, r.code());
         assertEquals("", r.out());
         assertTrue(r.err().contains("Invalid role list"));
+        assertTrue(r.err().contains("Usage:"));
     }
 
     @ParameterizedTest
@@ -267,6 +269,7 @@ class DevTokenCliTest {
         assertEquals(2, r.code());
         assertEquals("", r.out());
         assertTrue(r.err().contains("Invalid ttlMinutes"));
+        assertTrue(r.err().contains("Usage:"));
     }
 
     @ParameterizedTest

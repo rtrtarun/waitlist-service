@@ -1,6 +1,6 @@
 # Test Strategy: Course Waitlist Service
 
-Status: **In progress.** Designed here and built by milestone T in `docs/implementation/README.md` (tasks T-01 to T-10): T-01 to T-07 are built; T-08 (gates) is not built for the submission, and T-10 (docs sync) was done as part of the final submission sync for the changed figures. Security tests are specified in `security-design.md` section 10 and built by milestone S1; this document places them in the overall plan and does not repeat them.
+Status: **Implemented.** Designed here and built by milestone T in `docs/implementation/README.md` (tasks T-01 to T-10): T-01 to T-09 are built (T-08 gates and T-09 figures after the submission tag), and T-10 (docs sync) was done as part of the final submission sync for the changed figures. Security tests are specified in `security-design.md` section 10 and built by milestone S1; this document places them in the overall plan and does not repeat them.
 
 ## 1. Goals
 - Prove every domain invariant and every PDF acceptance criterion at the cheapest level that can prove it, then prove the same journeys once more against the built Docker image.
@@ -8,18 +8,18 @@ Status: **In progress.** Designed here and built by milestone T in `docs/impleme
 - Make the suite trustworthy: no sleeps, no shared state between tests, no skipped PostgreSQL tests, and measured coverage and mutation scores.
 - Tests are an assessment deliverable ("focused automated tests"), so this milestone carries none of the scope risk of the extra layers (submission.md section 4).
 
-## 2. Current state (623 tests, `Failures: 0, Errors: 0, Skipped: 0`; real run on 2026-12-13, T-07 branch on master 85176ef)
+## 2. Current state (647 tests, `Failures: 0, Errors: 0, Skipped: 0`; real run on 2026-12-25, `master` after PR #54)
 | Level | What exists | Gap |
 |---|---|---|
-| Unit | `model` records (22), `HttpStatusMapper` (12), `Json` (18), path decoding (7), `AppConfig` (16), demo CLI (1); security: `AccessPolicyTest` (10), `RoleTest` (11), `LogSanitizerTest` (13), `JwtTokenVerifierTest` (150), `DevTokenCliTest` (45), `SecuredWaitlistServiceTest` (32) | None known against 6.1 |
-| Domain behaviour | Abstract `CourseOfferingServiceTest`, 20 tests, run on both stores; +14 H2-01 paging and summary tests on each store and 2 in-memory-specific tests (36 + 34) | Example-based; the property level below adds generated sequences |
-| Property | 5 jqwik properties on each store (in-memory 1,000 tries, PostgreSQL 100) against `ReferenceOffering` (T-03) | Sequential only; concurrency is covered by the shared suite, T-04 and (later) T-07 |
-| PostgreSQL integration | `PostgresPersistenceTest` (10): restart, definition drift, migration, two-instance bursts, store unavailable, key backstop (T-04) | Uses the Compose `testdb`, or Testcontainers when `TEST_DATABASE_URL` is unset (H2-06) |
-| HTTP integration | `WaitlistHttpApiTest` (47), `RequestIdAccessLogHttpTest` (13), `TelemetryHttpTest` (9), `PagingParametersTest` (33), real in-process server with real signed tokens, every exchange validated against `openapi.yaml` | End-to-end against the built image is T-07 |
-| Contract | `ContractCoverageTest` (8): spec validity, examples, negative self-test, every documented (method, path, status) produced by a scenario (T-05) | None known |
+| Unit | `model` records (27), `HttpStatusMapper` (12), `Json` (20), path decoding (7), `AppConfig` (16), demo CLI (1); security: `AccessPolicyTest` (10), `RoleTest` (11), `LogSanitizerTest` (13), `JwtTokenVerifierTest` (152), `DevTokenCliTest` (45), `SecuredWaitlistServiceTest` (34) | None known against 6.1 |
+| Domain behaviour | Abstract `CourseOfferingServiceTest`, 38 tests (20 original, 14 paging and summary, 4 self-status), run on both stores, and 3 in-memory-specific tests (41 + 38) | Example-based; the property level below adds generated sequences |
+| Property | 5 jqwik properties on each store (in-memory 1,000 tries, PostgreSQL 100) against `ReferenceOffering` (T-03) | Sequential only; concurrency is covered by the shared suite, T-04 T-07 |
+| PostgreSQL integration | `PostgresPersistenceTest` (14), `PostgresRollbackFailureTest` (3, faked JDBC): restart, definition drift, migration, two-instance bursts, store unavailable, key backstop (T-04) | Uses the Compose `testdb`, or Testcontainers when `TEST_DATABASE_URL` is unset (H2-06) |
+| HTTP integration | `WaitlistHttpApiTest` (50), `RequestIdAccessLogHttpTest` (13), `TelemetryHttpTest` (9), `PagingParametersTest` (33), real in-process server with real signed tokens, every exchange validated against `openapi.yaml` | End-to-end against the built image is T-07 |
+| Contract | `ContractCoverageTest` (9): spec validity, examples, negative self-test, every documented (method, path, status) produced by a scenario (T-05) | None known |
 | Architecture | `ArchitectureTest` (14 tests: the eleven T-06 rules, plus the `logging` and `observability` rules added by H2-05 and H2-03) | None known |
 | End-to-end | `scripts/e2e.sh` (T-07): the built image, two API containers on one database, three phases with a restart; 13 tests; plus the CI smoke on the built image | None known |
-| Quality measures | JaCoCo report (line 91.9%, branch 92.6%); no gate | T-08: gates and PIT mutation |
+| Quality measures | JaCoCo gate at `verify` (line 92.8%, branch 92.7%); on-demand PIT `mutation` profile (T-08) | CI does not run PIT |
 
 ## 3. Test levels
 | Level | Proves | Runs against | Naming and place | Runner | Task |
@@ -35,7 +35,7 @@ Status: **In progress.** Designed here and built by milestone T in `docs/impleme
 | End-to-end | The built image, wired to PostgreSQL with dev auth, serves real journeys; state survives a restart; two instances share one database correctly | Docker Compose profile `e2e` | `e2e/*E2EIT` | Failsafe (`-Pe2e`) | T-07 |
 | Coverage | Which lines and branches the suite runs | All Surefire tests | JaCoCo report and gate | `mvn verify` | T-01, T-08 |
 | Mutation | The tests fail when the code is wrong | In-memory and unit tests | PIT profile `mutation` | On demand | T-08 |
-| Performance | Latency and throughput figures for the record (no gate) | Compose stack | `perf/` | On demand | T-09, after submission |
+| Performance | Latency and throughput figures for the record (no gate) | Compose stack | `perf/` | On demand | T-09 |
 
 Concurrency is not a separate level. It is proven at three depths: the shared suite (one store, many threads, existing), two service instances on one database (T-04), and parallel HTTP calls split across two API containers (T-07).
 
@@ -159,7 +159,7 @@ The script exits non-zero on the first failing phase and always removes its own 
   - Runs the unit, domain-behaviour and property tests only. PostgreSQL tests are excluded for speed; the shared suite gives the same domain coverage in memory.
   - Gate: mutation score >= 75%. Surviving mutants are listed in the AI log entry with a reason or a new test.
 
-### 6.9 Performance (T-09, after submission)
+### 6.9 Performance (T-09)
 - An on-demand load script against the `e2e` stack. It reports p50, p95 and p99 latency and throughput for enroll and drop at 10, 50 and 100 concurrent clients, plus Hikari pool wait.
 - No gate: the brief sets no latency target. Figures go to the AI log and production-architecture.md.
 - Status: recorded 2026-12-25 in `perf/README.md`, measured on a shared machine (indicative only).

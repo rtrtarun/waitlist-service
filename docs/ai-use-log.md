@@ -252,6 +252,51 @@ Not yet performed; to run after tests are green: `/code-review high`, `/simplify
 - **Files:** `api/IdempotentOfferingService`, `model/Idempotency*`, `model/StoredResponse`, both offering services, `SecuredWaitlistService`, `WaitlistHttpServer`, `db/migration/V3__idempotency_keys.sql`, `openapi.yaml`, tests, `README.md`, `docs/*`.
 - **Verification (executed):** `docker compose --profile test run --rm tests`: `Tests run: 681, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met`, `BUILD SUCCESS`. `docker compose build api` succeeded. `bash scripts/e2e.sh`: `e2e: PASSED (all three phases)`. No smoke call.
 
+## Entry 37: T-08b tests for surviving mutants
+- **Prompt (summary):** Follow up T-08: add tests for the PIT survivors in token verification and the summary lock.
+- **AI response summary:** Tests now pin the JWT clock skew (60 s), the maximum token length (16384), the JSON Pointer `/groups/0` for roles, and that `getSummary` releases the lock. Removing `requirePrincipal` and removing `setMaxClockSkew` are equivalent mutants: `AccessPolicy` dereferences the principal first, and the Nimbus default skew is also 60 s.
+- **Decision:** Accepted (merged, PR #49).
+- **Files:** `JwtTokenVerifierTest`, `InMemoryCourseOfferingServiceTest`.
+- **Verification (reported by the implementer, not re-run for this entry):** `Tests run: 629`, `BUILD SUCCESS`; PIT 345 mutants, 332 killed (96%), test strength 97%. Checks on PR #49 passed.
+
+## Entry 38: T-09 performance figures
+- **Prompt (summary):** Finish T-09: record figures at 10, 50 and 100 concurrent clients (the load script came with PR #45).
+- **AI response summary:** One run of `bash perf/run.sh`: 2000 requests per operation, one API instance, pool of 10, PostgreSQL on tmpfs. From `perf/README.md`:
+
+  | Clients | Operation | p50 ms | p95 ms | p99 ms | Requests/s |
+  |---|---|---|---|---|---|
+  | 10 | enroll | 150.2 | 333.6 | 540.6 | 58 |
+  | 10 | drop | 172.6 | 506.2 | 703.7 | 45 |
+  | 50 | enroll | 772.2 | 1686.5 | 2080.8 | 56 |
+  | 50 | drop | 408.3 | 871.5 | 1154.6 | 112 |
+  | 100 | enroll | 824.2 | 1476.3 | 1567.3 | 122 |
+  | 100 | drop | 855.8 | 1619.2 | 1908.3 | 107 |
+
+  Mean Hikari pool wait was 0.213, 316.9 and 487.9 ms at 10, 50 and 100 clients.
+- **Decision:** Accepted (merged, PR #50), as indicative only: other Docker test suites were running on the same laptop, their load changed during the run, and the levels are not comparable with each other.
+- **Files:** `perf/README.md`, `docs/production-architecture.md`, `docs/test-strategy.md`.
+- **Verification:** the figures are those of the single run in `perf/README.md`, not re-run for this entry. Checks on PR #50 passed.
+
+## Entry 39: Readiness test flake
+- **Prompt (summary):** A CI run failed in `ReadinessPostgresHttpTest.aHangingStoreAnswers503WithinTheBound`; find the cause and fix it.
+- **AI response summary:** The timer also covered contract validation, whose first use loads the OpenAPI file; on a cold runner this took 3511 ms against a 3.5 s bound. The test now times only the HTTP exchange. In the same period a CodeQL run failed because Maven Central answered 429 while resolving a plugin, and attempt 1 of Release run 51778599332 failed at `gate / image` on a Maven Central 502 (jackson-dataformat-yaml); both are transient (the re-run passed that step), and resolver retry hardening is in progress (branch `task/CI-mutation`).
+- **Decision:** Accepted (merged, PR #53). The bound was not raised.
+- **Files:** `ReadinessPostgresHttpTest.java`.
+- **Verification (executed by CI):** checks on PR #53 passed.
+
+## Entry 40: Release image scan findings
+- **Prompt (summary):** The release Trivy scan failed with HIGH findings; fix the image.
+- **AI response summary:** Removed the unused `/usr/bin/pebble` (Go stdlib v1.27.3, 5 HIGH CVEs) from the runtime image. The `passwd` and `login.defs` findings were hidden behind the GitHub Actions layer cache, which kept an old `apt-get upgrade` layer; `release.yml` now sets `no-cache-filters: runtime`.
+- **Decision:** Accepted (merged, PR #54).
+- **Files:** `Dockerfile`, `.github/workflows/release.yml`, `docs/cicd.md`.
+- **Verification (reported by the implementer, not re-run for this entry):** local Trivy scan from 7 HIGH findings to 0; the end-to-end suite passed. Checks on PR #54 passed; they do not include the release scan. Release run 51778599332 attempt 2 on master (`e9aa1f3`): gate, publish and verify-published passed; the scan no longer reports the OS findings (pebble, passwd) but fails on new HIGH findings in Jackson 3.1.4 (`tools.jackson`, brought in by Flyway in H2-04), fixed on branch `task/fix-jackson3-cve`.
+
+## Entry 41: Documentation sync after the 2026-12-25 merges
+- **Prompt (summary):** Bring the log, the handbook and stale documents up to date with `master` after PR #54, and record the owner decisions of 2026-12-25 (O2, O5, O6, O8, release 0.4.0). Docs only.
+- **AI response summary:** Added entries 37 to 40, updated progress, open gaps, owner actions and stale status text, and requoted test counts from one full run.
+- **Decision:** Edited. The brief attributed the CodeQL and Release failures to Maven Central 429/502; the logs show one CodeQL run failing on a 429, one Release attempt failing on a 502, and the other failed Release runs failing at the Trivy scan, so the text says that.
+- **Files:** `README.md`, `docs/*`.
+- **Verification (executed):** `docker compose --profile test run --rm tests` on `master` after PR #54: `Tests run: 647, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`; `testdb` stopped. No image build or end-to-end run (documentation only).
 ## Entry 42: O6 learner ids reject control characters
 - **Prompt (summary):** Implement owner decision O6 (2026-12-25) and align the padding rule of learner ids with the token `sub` rule (Careful: domain and security). A second instruction merged `master` (H2-07) into the branch.
 - **AI response summary:** shared `model/LearnerIds` predicate used by both stores, the `Learner` record and the token verifier; shared, PostgreSQL and HTTP tests; docs and `openapi.yaml`; SQL in `docs/architecture.md` for ids stored earlier.
