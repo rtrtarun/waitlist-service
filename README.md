@@ -197,6 +197,7 @@ The service reads **environment variables** only. Docker Compose sets them from 
 | `DATABASE_URL` | unset | JDBC URL. Unset means the in-memory store (state is lost on restart) |
 | `DB_USER`, `DB_PASSWORD` | `waitlist`, none | Database credentials |
 | `DB_POOL_SIZE` | `10` | HikariCP pool size |
+| `IDEMPOTENCY_MAX_ENTRIES` | `10000` | In-memory store only: stored `Idempotency-Key` responses kept, oldest evicted first |
 | `PORT` | `8080` | Listen port |
 | `BIND_ADDRESS` | loopback | Set to `0.0.0.0` in containers (the image does this) |
 | `POSTGRES_PASSWORD` | none | Compose only: password for the bundled PostgreSQL |
@@ -267,6 +268,12 @@ The examples run against `docker compose up` with the defaults (`CS201`, capacit
 | `GET /v1/offering` | 403 | yes | yes |
 | `GET`, `PUT` or `DELETE /v1/offering/enrollments/{id}` | own id only | any id | any id |
 | `PUT /v1/learners/{id}` | 403 | 403 | yes |
+
+**Safe retries.** `PUT` and `DELETE` on an enrollment accept an optional `Idempotency-Key` header (1 to 255 visible ASCII characters, a new random value such as a UUID for each intended operation). For 24 hours the same caller, method, learner and key get the stored status and body again and nothing runs, so a delayed retry of an enroll cannot re-enroll a learner who has since dropped. The same key with a different query string or body gets 422; an invalid key gets 400. Domain outcomes are stored (also 404, 409 and 422); 401, 403 and 500 are not. The in-memory store keeps at most `IDEMPOTENCY_MAX_ENTRIES` responses; an evicted key behaves like a new one.
+
+```bash
+curl -X PUT -H "Authorization: Bearer $ADA" -H "Idempotency-Key: 6f1c2c0e-9a3b-4a5e-9d2e-0b7c1f4a8e21" localhost:8080/v1/offering/enrollments/ada
+```
 
 No token or a bad one gets 401 with `WWW-Authenticate: Bearer`; a valid token without the right role or target gets 403. Errors are `application/problem+json`.
 
@@ -418,7 +425,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 **Not in this submission** (details in the [implementation handbook](docs/implementation/README.md#4-task-backlog)):
 
 1. **Deprecated lists**: `GET /v1/offering` still returns both lists (deprecated); the waitlist is paged at `GET /v1/offering/waitlist` and counted at `GET /v1/offering/summary`. Removing the lists is an owner decision.
-2. **Idempotency keys** (H2-07) and **database least privilege** (H2-08): in progress.
+2. **Database least privilege** (H2-08): in review. Idempotency keys (H2-07) are done.
 
 **Known issues**
 
