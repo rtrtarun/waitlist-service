@@ -1,6 +1,6 @@
 # Architecture Document: Course Offering Waitlist Service
 
-Status: implemented and verified. Core, HTTP, PostgreSQL, Docker and the authentication and authorization layer (S1-01 to S1-09) are built, with the readiness probe (H2-02), the paginated waitlist and counts-only summary (H2-01) and test layers T-01 to T-06; 623 automated tests pass in Docker (`Failures: 0, Errors: 0, Skipped: 0`, including the PostgreSQL suites), measured on 2026-12-13. Not built: coverage and mutation gates (T-08), and the remaining H2 hardening tasks.
+Status: implemented and verified. Core, HTTP, PostgreSQL with Flyway migrations (H2-04), Docker and the authentication and authorization layer (S1-01 to S1-10) are built, with H2-01 to H2-06 and test layers T-01 to T-09; 647 automated tests pass in Docker (`Failures: 0, Errors: 0, Skipped: 0`, including the PostgreSQL suites), measured on 2026-12-25, `master` after PR #54. In progress: idempotency keys (H2-07) and database least privilege (H2-08).
 
 ## Table of Contents
 1. [Purpose and Scope](#1-purpose-and-scope)
@@ -141,7 +141,7 @@ The "definition" of the system is the offering definition plus the policy it run
                | registrations (+ volume) |
                +--------------------------+
 ```
-Layers: **adapter** (HTTP: parse, authenticate, encode) -> **application security** (`SecuredWaitlistService`, `AccessPolicy`) -> **port** (`CourseOfferingService`, `LearnerRegistry`) -> **implementations** (in-memory, PostgreSQL). Dependencies point inward; the `model` package has no dependencies. The domain interface stays security-free (security-design SD7). These package rules are checked by review today; the ArchUnit test (T-06) is not built yet.
+Layers: **adapter** (HTTP: parse, authenticate, encode) -> **application security** (`SecuredWaitlistService`, `AccessPolicy`) -> **port** (`CourseOfferingService`, `LearnerRegistry`) -> **implementations** (in-memory, PostgreSQL). Dependencies point inward; the `model` package has no dependencies. The domain interface stays security-free (security-design SD7). These package rules are enforced by the ArchUnit test (T-06).
 
 Runtime selection: `DATABASE_URL` set -> PostgreSQL; unset -> in-memory.
 
@@ -265,27 +265,27 @@ Ordering columns: `queue_seq` (assigned on join, never changes: waitlist order) 
 - Domain model, two service implementations, HTTP adapter, PostgreSQL layer, migration, Docker image and Compose stack.
 - Authentication and authorization (S1-01 to S1-07): bearer JWT verification, RBAC + ownership through `AccessPolicy` and `SecuredWaitlistService`, RFC 9457 error bodies, bearer security and roles in `openapi.yaml`, `DevTokenCli`, `AUTH_*` configuration in Compose. The S1-08 review findings are tracked in [implementation/README.md](implementation/README.md) section 3.
 - Test layers T-01 to T-07 (JaCoCo report, unit gaps, contract validation of every HTTP exchange, jqwik property tests on both stores, PostgreSQL integration suite run through Testcontainers when no database URL is given, eleven ArchUnit rules), and the readiness probe `GET /v1/health/ready` (H2-02, public) and the CI, release, CodeQL and Dependabot workflows ([cicd.md](cicd.md)).
-- **623 automated tests** (`docker compose --profile test run --rm tests`, which runs `mvn -B verify`; `Tests run: 623, Failures: 0, Errors: 0, Skipped: 0`, `BUILD SUCCESS`, 2026-12-13), plus the end-to-end run (`bash scripts/e2e.sh`: 11 + 1 + 1 tests, passed twice):
+- **647 automated tests** (`docker compose --profile test run --rm tests`, which runs `mvn -B verify`; `Tests run: 647, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`, 2026-12-25, `master` after PR #54), plus the end-to-end suite (`bash scripts/e2e.sh`: 11 + 1 + 1 tests):
 
 | Group | Tests |
 |---|---|
-| Shared domain suite on the in-memory store (20 original + 14 paging and summary tests, H2-01) plus 2 in-memory-specific tests | 36 |
-| Shared domain suite on PostgreSQL (20 + 14) | 34 |
+| Shared domain suite on the in-memory store (38: 20 original, 14 paging and summary, 4 self-status) plus 3 in-memory-specific tests | 41 |
+| Shared domain suite on PostgreSQL (the same 38) | 38 |
 | Model-based properties (5 properties on each store: in-memory 1,000 tries, PostgreSQL 100) | 10 |
-| PostgreSQL integration (`PostgresPersistenceTest` 10) and readiness (`PostgresReadinessTest` 6, `ReadinessHttpTest` 7, `ReadinessPostgresHttpTest` 2) | 25 |
-| HTTP integration with real tokens (`WaitlistHttpApiTest` 47, `RequestIdAccessLogHttpTest` 13, `TelemetryHttpTest` 9, `PagingParametersTest` 33), every exchange contract-validated | 102 |
+| PostgreSQL integration (`PostgresPersistenceTest` 14, `PostgresRollbackFailureTest` 3, which fakes JDBC) and readiness (`PostgresReadinessTest` 6, `ReadinessHttpTest` 7, `ReadinessPostgresHttpTest` 2) | 32 |
+| HTTP integration with real tokens (`WaitlistHttpApiTest` 50, `RequestIdAccessLogHttpTest` 13, `TelemetryHttpTest` 9, `PagingParametersTest` 33), every exchange contract-validated | 105 |
 | Contract (`ContractCoverageTest`) | 9 |
 | Logging (`JsonLogFormatterTest` 13, `JsonLoggingTest` 4, `RequestContextTest` 4, `RequestIdsTest` 4, `JsonLogFormatterTraceTest` 3) | 28 |
-| Observability (`TelemetryTest` 15, `SecuredWaitlistServiceTracingTest` 6) | 21 |
+| Observability (`TelemetryTest` 15, `SecuredWaitlistServiceTracingTest` 7) | 22 |
 | Architecture (`ArchitectureTest`, 14 ArchUnit tests) | 14 |
 | HTTP unit (`HttpStatusMapperTest` 12, `JsonTest` 20, `PathDecodeTest` 7, `AppConfigTest` 16) | 55 |
 | Model records and demo CLI | 28 |
-| Security (`JwtTokenVerifierTest` 150, `DevTokenCliTest` 45, `SecuredWaitlistServiceTest` 32, `LogSanitizerTest` 13, `RoleTest` 11, `AccessPolicyTest` 10) | 261 |
-| **Total** | **623** |
+| Security (`JwtTokenVerifierTest` 152, `DevTokenCliTest` 45, `SecuredWaitlistServiceTest` 34, `LogSanitizerTest` 13, `RoleTest` 11, `AccessPolicyTest` 10) | 265 |
+| **Total** | **647** |
 
-- JaCoCo report only, no gate until T-08: line 91.9% (1,408 of 1,532), branch 92.6% (749 of 809) in the same run.
+- JaCoCo coverage gate at `verify` (T-08): line 92.8% (1,470 of 1,584), branch 92.7% (774 of 835) in the same run. PIT mutation testing is an on-demand profile (threshold 75), not run by CI.
 - The earlier figure of 46 tests was the domain, HTTP and PostgreSQL core; the shared domain suite is unchanged and still passes on both stores. The core was also smoke-tested by hand (including state surviving an API container restart); the authenticated smoke sequence is in the root README.
-- Not yet done: `/code-review` and `/simplify` passes beyond the S1-08 security review, coverage and mutation gates (T-08).
+- Not yet done: `/code-review` and `/simplify` passes beyond the S1-08 security review.
 
 ## 13. Forward Roadmap
 | Priority | Item | Why |
@@ -463,7 +463,7 @@ curl localhost:8080/v1/offering                                 -H "Authorizatio
 | Configuration | Environment variables only (see `WaitlistApiApplication` javadoc), validated at startup with messages that name the variable and never the value. Auth: `AUTH_ISSUER`, `AUTH_AUDIENCE` (required), exactly one of `AUTH_JWKS_URL` or `AUTH_HMAC_SECRET`, optional `AUTH_ROLES_CLAIM` (claim name or JSON Pointer, default `roles`). Compose requires the `AUTH_*` variables for every command, including the test profile |
 | Performance | Operations are O(P) typically; promotion scans the waitlist (O(W) worst case); pool size via `DB_POOL_SIZE`. A hot single offering serializes on its lock by design |
 | Packaging | Multi-stage Dockerfile, shaded jar with `ServicesResourceTransformer` (JDBC driver registration), JRE-only runtime image, `-XX:MaxRAMPercentage=75` |
-| Testing | One abstract behavioral suite x two implementations, model-based property tests (jqwik) on both stores, PostgreSQL integration tests, security unit tests, HTTP tests with real signed tokens in which every exchange is validated against `openapi.yaml`, ArchUnit architecture rules, an end-to-end suite on the built image (T-07), JaCoCo report (no gate), Testcontainers or the Compose test profile for the database. Not built: coverage and mutation gates (T-08); see [test-strategy.md](test-strategy.md). CI runs the suite on every PR ([cicd.md](cicd.md)) |
+| Testing | One abstract behavioral suite x two implementations, model-based property tests (jqwik) on both stores, PostgreSQL integration tests, security unit tests, HTTP tests with real signed tokens in which every exchange is validated against `openapi.yaml`, ArchUnit architecture rules, an end-to-end suite on the built image (T-07), JaCoCo coverage gate, on-demand PIT mutation profile, Testcontainers or the Compose test profile for the database. See [test-strategy.md](test-strategy.md). CI runs the suite on every PR ([cicd.md](cicd.md)) |
 | AI governance | Every AI-assisted step recorded in `ai-use-log.md` with accept/edit/reject and verification evidence |
 
 ## 21. Guidance Per Role
@@ -479,16 +479,16 @@ curl localhost:8080/v1/offering                                 -H "Authorizatio
 ## 22. Status-at-a-Glance
 | Area | Status | Evidence |
 |---|---|---|
-| Domain behavior (F1-F7) | Done | Shared suite passes on both implementations (21 + 20 tests) and as 10 property runs against a reference model |
-| HTTP API and contract (F8) | Done | 35 HTTP tests and 8 contract tests; every exchange validated against `openapi.yaml`; `ContractCoverageTest` produces every documented response |
-| PostgreSQL (F9) | Done | 20 shared tests plus 10 persistence tests against postgres:16 (restart, drift, migration, two-instance bursts, outage, backstop) |
+| Domain behavior (F1-F7) | Done | Shared suite passes on both implementations (41 in-memory, 38 PostgreSQL tests) and as 10 property runs against a reference model |
+| HTTP API and contract (F8) | Done | 50 HTTP API tests and 9 contract tests; every exchange validated against `openapi.yaml`; `ContractCoverageTest` produces every documented response |
+| PostgreSQL (F9) | Done | 38 shared tests plus 14 persistence tests against postgres:16 (restart, drift, migration, two-instance bursts, outage, backstop) |
 | Docker (F10) | Done | Image builds (`docker compose build api`); compose stack and containerized tests green; CI builds the image and smoke-tests it |
-| Authentication / RBAC (F12) | Done (S1-01 to S1-09) | 256 security unit tests, HTTP tests for every role, ordering and path-segment case. Open: production identity provider (O1). S1-08 review: no Critical findings, fixes merged |
+| Authentication / RBAC (F12) | Done (S1-01 to S1-09) | 265 security unit tests, HTTP tests for every role, ordering and path-segment case. Open: production identity provider (O1). S1-08 review: no Critical findings, fixes merged |
 | Learner self-status (S1-10) | Done | Owner action O2 approved 2026-12-25 |
 | Architecture rules | Done (T-06) | 14 architecture tests (layering, logging and observability rules) |
 | Paginated waitlist and summary | Done (H2-01) | Keyset on `queue_seq` (PostgreSQL), stable join numbers (in-memory) |
 | End-to-end suite on the built image | Done (T-07) | `scripts/e2e.sh`: two API containers, one database, a restart; 13 tests |
-| Coverage and mutation gates | Not built for submission | T-08 (JaCoCo is a report only) |
+| Coverage and mutation gates | Done (T-08) | JaCoCo gate at `verify`; PIT profile on demand |
 | Code review / simplify passes | Partly done | Reviewer agent on the careful S1 and T tasks; no `/simplify` pass yet |
 | OTLP logs, metrics and traces | Done (H2-03) | OpenTelemetry Java agent plus API, off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set |
 | Migration tooling (Flyway) | Done | H2-04: fresh, pre-Flyway and concurrent-start migration tests |
@@ -497,6 +497,7 @@ curl localhost:8080/v1/offering                                 -H "Authorizatio
 ## 23. Change Record
 | Date | Change |
 |---|---|
+| 2026-12-25 | Synced after S1-10, H2-04, T-08 and T-09: 647 tests, line 92.8%, branch 92.7% (`master` after PR #54) | Docs only |
 | 2026-12-13 | Final submission sync: 623 tests, line 91.9%, branch 92.6%; H2-01, H2-03, H2-05 and T-07 recorded; only T-08 and T-09 remain unbuilt | Docs only |
 | 2026-12-13 | Submission refresh (SUB-01): test figures from a real run (464 tests, line 90.8%, branch 92.2%), T-06 ArchUnit rules and H2-02 readiness recorded, unbuilt items (T-07, T-08, H2-01) listed as not done. | Docs only |
 | 2026-12-12 | Synced with the implemented authentication and authorization layer (S1-01 to S1-07) and test layers T-01 to T-05: scope, components, flows, contracts, endpoints with roles, cross-cutting concerns, status and test counts (411 tests, from a real run) |

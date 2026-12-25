@@ -12,7 +12,7 @@
 
 > **A seat is either taken, waiting, or free, never two of those at once.** This service runs enrollment for one course offering: it enforces capacity and prerequisites, keeps a fair first-come waitlist, and promotes the earliest eligible learner the moment a seat opens, safely under concurrent requests.
 
-Status (2026-12-13): the **domain core, HTTP API, PostgreSQL store, Docker packaging, bearer-token authentication and role-based authorization, structured logs with request ids, OTLP telemetry (logs, metrics, traces), a paginated waitlist and an end-to-end suite on the built image are complete and verified**: 623 tests, 0 failures, 0 skipped, in Docker (line coverage 91.9%, branch 92.6%), plus an end-to-end run of 13 tests across a restart. Not in this submission, and listed under [Roadmap and known issues](#roadmap-and-known-issues): coverage and mutation gates (T-08) and performance figures (T-09). [What is done and what is next](docs/implementation/README.md#7-progress) is written down, not hidden.
+Status (2026-12-25): the **domain core, HTTP API, PostgreSQL store, Docker packaging, bearer-token authentication and role-based authorization, structured logs with request ids, OTLP telemetry (logs, metrics, traces), a paginated waitlist and an end-to-end suite on the built image are complete and verified**: 647 tests, 0 failures, 0 skipped, in Docker (line coverage 92.8%, branch 92.7%, `master` after PR #54), plus an end-to-end suite of 13 tests across a restart. The coverage gate (T-08), performance figures (T-09), Flyway migrations (H2-04) and learner self-status (S1-10) were added after the `submission-v1` tag; idempotency keys and database least privilege are in progress, see [Roadmap and known issues](#roadmap-and-known-issues). [What is done and what is next](docs/implementation/README.md#7-progress) is written down, not hidden.
 
 > **For assessors.** This repository answers the Course Waitlist assessment (brief in [docs/01-problem-statement.md](docs/01-problem-statement.md)). The scoped feature, the in-memory core and its tests meet every acceptance criterion on their own. PostgreSQL, Docker and the bearer-token identity layer go beyond the brief's boundaries. They are declared, with reasons, in [submission.md section 4](docs/submission.md#4-scope-boundaries-where-this-build-goes-beyond-the-brief). Suggested reading order:
 > 1. [design-spec.md](docs/design-spec.md)
@@ -22,7 +22,7 @@ Status (2026-12-13): the **domain core, HTTP API, PostgreSQL store, Docker packa
 > 5. [submission.md](docs/submission.md): acceptance criteria traced to tests, scope departures, and what is **not** built (section 7)
 > 6. Everything else.
 >
-> To run the tests (Docker only, no local JDK): copy `.env.example` to `.env`, set `POSTGRES_PASSWORD` and `AUTH_HMAC_SECRET` to your own values, then `docker compose --profile test run --rm tests` (623 tests expected). To run the API: `docker compose up -d --build`; the token and `curl` steps are in the quick start below.
+> To run the tests (Docker only, no local JDK): copy `.env.example` to `.env`, set `POSTGRES_PASSWORD` and `AUTH_HMAC_SECRET` to your own values, then `docker compose --profile test run --rm tests` (647 tests expected). To run the API: `docker compose up -d --build`; the token and `curl` steps are in the quick start below.
 
 ---
 
@@ -348,29 +348,29 @@ bash scripts/e2e.sh
 mvn verify
 ```
 
-What to expect, from the last run on 2026-12-13 (623 tests):
+What to expect, from the last run on 2026-12-25, `master` after PR #54 (647 tests):
 
 | Group | Tests |
 |---|---|
-| Shared domain suite on the in-memory store (20 original + 14 paging and summary tests, H2-01) plus 2 in-memory-specific tests | 36 |
-| Shared domain suite on PostgreSQL (20 + 14) | 34 |
+| Shared domain suite on the in-memory store (38: 20 original, 14 paging and summary, 4 self-status) plus 3 in-memory-specific tests | 41 |
+| Shared domain suite on PostgreSQL (the same 38) | 38 |
 | Model-based properties (5 properties on each store: in-memory 1,000 tries, PostgreSQL 100) | 10 |
-| PostgreSQL integration (`PostgresPersistenceTest` 10) and readiness (`PostgresReadinessTest` 6, `ReadinessHttpTest` 7, `ReadinessPostgresHttpTest` 2) | 25 |
-| HTTP integration with real tokens (`WaitlistHttpApiTest` 47, `RequestIdAccessLogHttpTest` 13, `TelemetryHttpTest` 9, `PagingParametersTest` 33), every exchange contract-validated | 102 |
+| PostgreSQL integration (`PostgresPersistenceTest` 14, `PostgresRollbackFailureTest` 3, which fakes JDBC) and readiness (`PostgresReadinessTest` 6, `ReadinessHttpTest` 7, `ReadinessPostgresHttpTest` 2) | 32 |
+| HTTP integration with real tokens (`WaitlistHttpApiTest` 50, `RequestIdAccessLogHttpTest` 13, `TelemetryHttpTest` 9, `PagingParametersTest` 33), every exchange contract-validated | 105 |
 | Contract (`ContractCoverageTest`) | 9 |
 | Logging (`JsonLogFormatterTest` 13, `JsonLoggingTest` 4, `RequestContextTest` 4, `RequestIdsTest` 4, `JsonLogFormatterTraceTest` 3) | 28 |
-| Observability (`TelemetryTest` 15, `SecuredWaitlistServiceTracingTest` 6) | 21 |
+| Observability (`TelemetryTest` 15, `SecuredWaitlistServiceTracingTest` 7) | 22 |
 | Architecture (`ArchitectureTest`, 14 ArchUnit tests) | 14 |
 | HTTP unit (`HttpStatusMapperTest` 12, `JsonTest` 20, `PathDecodeTest` 7, `AppConfigTest` 16) | 55 |
 | Model records and demo CLI | 28 |
-| Security (`JwtTokenVerifierTest` 150, `DevTokenCliTest` 45, `SecuredWaitlistServiceTest` 32, `LogSanitizerTest` 13, `RoleTest` 11, `AccessPolicyTest` 10) | 261 |
-| **Total** | **623** |
+| Security (`JwtTokenVerifierTest` 152, `DevTokenCliTest` 45, `SecuredWaitlistServiceTest` 34, `LogSanitizerTest` 13, `RoleTest` 11, `AccessPolicyTest` 10) | 265 |
+| **Total** | **647** |
 
-The coverage report is at `target/site/jacoco/index.html`: 91.9% of lines (1,408 of 1,532) and 92.6% of branches (749 of 809). It is a report only; a gate at 85% and 75% is T-08.
+The coverage report is at `target/site/jacoco/index.html`: 92.8% of lines (1,470 of 1,584) and 92.7% of branches (774 of 835). `mvn verify` fails below 85% of lines or 75% of branches, or below 90% of branches in `service`, `security` and `model` (T-08). PIT mutation testing is an on-demand `mutation` profile.
 
-**End-to-end suite** (`bash scripts/e2e.sh`): builds the image, starts one PostgreSQL and two API containers (nothing published to the host), runs three phases (11 journey and concurrency tests, seed 1, and verify 1 after a restart of both APIs) and removes its own containers. It never touches the app stack or its data volume. Last run: all three phases passed, twice in a row.
+**End-to-end suite** (`bash scripts/e2e.sh`): builds the image, starts one PostgreSQL and two API containers (nothing published to the host), runs three phases (11 journey and concurrency tests, seed 1, and verify 1 after a restart of both APIs) and removes its own containers. It never touches the app stack or its data volume. CI runs it on every pull request.
 
-**Not built** (see [test-strategy.md](docs/test-strategy.md)): coverage and mutation gates (T-08) and performance figures (T-09).
+Load figures (T-09, indicative only) are in [perf/README.md](perf/README.md).
 
 Every PDF acceptance criterion is traced to its tests in [submission.md](docs/submission.md#1-acceptance-criteria) and [test-strategy.md section 7](docs/test-strategy.md#7-traceability-pdf-acceptance-criteria-to-test-levels).
 
@@ -418,8 +418,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 **Not in this submission** (details in the [implementation handbook](docs/implementation/README.md#4-task-backlog)):
 
 1. **Deprecated lists**: `GET /v1/offering` still returns both lists (deprecated); the waitlist is paged at `GET /v1/offering/waitlist` and counted at `GET /v1/offering/summary`. Removing the lists is an owner decision.
-2. **Coverage and mutation gates** (T-08) and **performance figures** (T-09).
-3. **After submission**: Flyway, idempotency keys, database least privilege.
+2. **Idempotency keys** (H2-07) and **database least privilege** (H2-08): in progress.
 
 **Known issues**
 
@@ -427,7 +426,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 - `GET /v1/offering` still returns the full lists (deprecated, staff-only). Use `GET /v1/offering/waitlist?after=&limit=` (1 to 100, default 50) and `GET /v1/offering/summary`.
 - A learner who becomes eligible while waitlisted is only reconsidered at the next drop (there is no eligibility-change event).
 - Promotion scans the waitlist linearly. One lock or row lock per offering serializes its operations: correct, but a hot offering is a single queue.
-- Learner ids may contain inner control characters (for example a newline). Logs are sanitized (control characters and quotes escaped); whether ids should reject them is owner decision O6.
+- Learner ids may contain inner control characters (for example a newline). Logs are sanitized (control characters and quotes escaped); the owner decided on 2026-12-25 that ids will reject them (O6, in progress).
 - A malformed URL escape such as `%zz` gets a plain-HTML 400 from the JDK server itself, before application code runs (an accepted exception; see security-design 5.5).
 - Migrations run at start-up with the application's database user, which therefore needs DDL rights. `updated_at` has a default only: nothing advances it on update.
 
