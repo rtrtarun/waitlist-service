@@ -36,7 +36,7 @@ Layer rule: `web` -> `service` -> `data`; `domain` depends on nothing. Entities 
 ## 3. Layer 1: Database and persistence
 | Checklist item | Current | Target | Gap / priority |
 |---|---|---|---|
-| Schema migrations, no `ddl-auto=update` | Single idempotent `schema.sql` run at startup under an advisory lock; no auto-DDL | Flyway versioned migrations (`V1__baseline.sql`, ...), run as a deploy step or on startup with `validate` for Hibernate | Adopt Flyway; baseline = current schema. High |
+| Schema migrations, no `ddl-auto=update` | Flyway (H2-04) at startup: `V1__baseline.sql`, `V2__audit_columns.sql`, an advisory lock kept around Flyway, `baselineOnMigrate` with `baselineVersion` 0 so a pre-Flyway database still runs V1; no auto-DDL. The lock is a session lock, so migrations must connect directly or through a session-mode pooler (not PgBouncer transaction pooling) | Flyway versioned migrations, run as a deploy step or on startup with `validate` for Hibernate | Run as a separate deploy step with a migration-owner role. Low |
 | Connection pooling | HikariCP, configurable size, 10 s connection timeout | Add `maxLifetime`, `idleTimeout`, `leakDetectionThreshold`, pool sized from DB connection budget; expose pool metrics | Add leak detection + metrics. Medium |
 | ORM and query optimization | Hand-written JDBC (deliberate: tiny schema, exact locking control) | Spring Data JPA for CRUD; keep native/jOOQ for the promotion scan and `FOR UPDATE`; `FetchType.LAZY`, no N+1 | Optional. The lock-critical queries should stay explicit either way. Low |
 | Transactions at service layer | Explicit unit of work (`inTransaction`): lock offering row, work, commit/rollback | `@Transactional` on service methods; `@Transactional(readOnly = true)` for snapshot; keep a pessimistic lock via `@Lock(PESSIMISTIC_WRITE)` or native `FOR UPDATE` | Semantics already match. Medium |
@@ -84,7 +84,7 @@ Order is by risk reduction per unit of work. Each step keeps the abstract behavi
 1. Authentication and authorization per security-design.md (tasks S1-01 to S1-09): implemented (S1-01 to S1-09), including the S1-08 security review. The remaining steps are tasks H2-01 and H2-03 to H2-08 there (H2-02 readiness and H2-06 Testcontainers are done).
 2. Pagination on the waitlist, counts-only snapshot (done, H2-01).
 3. RFC 9457 error bodies (done, S1-04); readiness probe with a DB check (done, H2-02); metrics over OTLP (done, H2-03).
-4. Flyway baseline from the current `schema.sql`; audit columns.
+4. Flyway versioned migrations and audit columns (done, H2-04).
 5. JSON logging with request ids (done, H2-05); trace ids and pool metrics (done, H2-03); Hikari leak detection.
 6. Testcontainers replacing the Compose test database.
 7. Idempotency-Key support; outbox table when notifications are required.

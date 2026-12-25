@@ -230,3 +230,10 @@ Not yet performed; to run after tests are green: `/code-review high`, `/simplify
 - **Decision:** Accepted; per-pull-request groups were the owner decision of 2026-12-25 (merged, PR #47).
 - **Files:** `.github/workflows/ci.yml`, `.github/workflows/codeql.yml`, `docs/cicd.md`, `docs/implementation/README.md`.
 - **Verification (executed):** checks on PR #47: `test`, `e2e`, `image`, `analyze` and CodeQL passed.
+
+## Entry 33: H2-04 Flyway migrations, with review fixes
+- **Prompt (summary):** Dispatch H2-04 (Careful) to the `implementer` agent: replace `schema.sql` with Flyway (V1 baseline, V2 audit columns), baseline existing databases. A second run merged `master`, fixed the CodeQL concatenated-SQL alerts and addressed the `reviewer` findings.
+- **AI response summary:** Flyway 12.11.0 behind the existing advisory lock; `baselineVersion` 0. Review: no Critical findings. Fixed: Flyway logged the JDBC URL at INFO (`org.flywaydb` now WARNING in `JsonLogging`); `migrate` takes only a `HikariDataSource` and wraps every failure; `lock_timeout` in V2; stronger pre-Flyway, mixed-version and unreachable-store tests; docs. Not done: a deadline for the advisory lock wait (optional).
+- **Decision:** Edited. The first draft was not kept as written: it logged the URL and had a non-pool fallback that contradicted its own comment. While fixing, the new unreachable-store check showed Flyway's connection error quotes the URL, so the lock connection is opened first with `DriverManager`. A first rerun failed with a V2 checksum mismatch because the worktree's test database still held the earlier V2; the container was recreated.
+- **Files:** `pom.xml`, `persistence/Database.java`, `logging/JsonLogging.java`, `db/migration/*`, `PostgresPersistenceTest`, `README.md`, `docs/*`.
+- **Verification (executed):** `docker compose --profile test run --rm tests`: `Tests run: 630, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met`, `BUILD SUCCESS`. `docker compose build api` succeeded. `bash scripts/e2e.sh`: phases `Tests run: 11`, `1`, `1`, all without failures or skips, `e2e: PASSED (all three phases)`. No smoke call (port 8080 shared).

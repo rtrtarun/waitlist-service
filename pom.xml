@@ -16,6 +16,7 @@
     <jqwik.version>1.10.2</jqwik.version>
     <!-- H2-03: the API version the pinned agent (Dockerfile, 2.34.0) is built on, so the agent bridges every call. -->
     <opentelemetry.version>1.68.0</opentelemetry.version>
+    <flyway.version>12.11.0</flyway.version>
   </properties>
 
   <dependencyManagement>
@@ -28,7 +29,7 @@
         <type>pom</type>
         <scope>import</scope>
       </dependency>
-      <!-- Aligns the Jackson modules that the test-only contract validator pulls in at mixed versions (T-05). -->
+      <!-- Aligns the Jackson modules that the contract validator (test, T-05) and Flyway (runtime, H2-04) pull in. -->
       <dependency>
         <groupId>com.fasterxml.jackson</groupId>
         <artifactId>jackson-bom</artifactId>
@@ -52,6 +53,17 @@
       <groupId>org.postgresql</groupId>
       <artifactId>postgresql</artifactId>
       <version>42.7.3</version>
+    </dependency>
+    <!-- H2-04: versioned schema migrations. Flyway 10+ needs the PostgreSQL module next to the core. -->
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId>
+      <version>${flyway.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-database-postgresql</artifactId>
+      <version>${flyway.version}</version>
     </dependency>
     <dependency>
       <groupId>com.zaxxer</groupId>
