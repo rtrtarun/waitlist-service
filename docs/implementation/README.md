@@ -222,3 +222,4 @@ Record here any place where the implementation intentionally differs from a desi
 - H2-07, layering: `model.StoredResponse(int status, String body)` carries HTTP terms into the stores (security-design 6 keeps the domain protocol-neutral).
 - H2-07, logging: two new outcome words in the decision log and operation span, `REPLAYED` and `KEY_REUSED`, which security-design 8 does not list. A replay is not counted in the enroll or drop metrics.
 - H2-07, contract: new problem code `IDEMPOTENCY_KEY_REUSED`; PUT 400 and 422 and DELETE 400 document both `application/json` and `application/problem+json`, which security-design 7 does not foresee.
+- Dependencies (rule 9): Jackson 3 BOM pinned to 3.1.10 for CVE fixes in Flyway's transitive jackson-core/databind.
