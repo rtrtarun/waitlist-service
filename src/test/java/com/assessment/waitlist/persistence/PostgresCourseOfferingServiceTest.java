@@ -70,6 +70,7 @@ class PostgresCourseOfferingServiceTest extends CourseOfferingServiceTest {
         exec("INSERT INTO learners (learner_id, completed_courses) VALUES (E'a\\nb', '{CS101}')");
         exec("INSERT INTO registrations (offering_id, learner_id, state) VALUES ('CS201', E'a\\nb', 'WAITLISTED')");
         svc.enroll("s2");
+        assertEquals(Optional.empty(), ((PostgresLearnerDirectory) directory).findLearner("a\nb"));
 
         assertEquals(DropStatus.INVALID_REQUEST, svc.drop("a\nb").status());
         assertEquals(Optional.of("a\nb"), svc.drop("s1").promotedLearnerId()); // still promoted in FIFO order

@@ -148,7 +148,7 @@ HTTP adapter (WaitlistHttpServer)
   5. call SecuredWaitlistService(principal, ...)
 SecuredWaitlistService (application layer)
   6. AccessPolicy check     -> AccessDeniedException -> 403
-  7. delegate to CourseOfferingService / LearnerRegistry (unchanged domain behaviour:
+  7. delegate to CourseOfferingService / LearnerRegistry (domain behaviour, not changed by the security layer:
      400 INVALID_REQUEST, 404, 409, 422, 201/202/200 exactly as today)
 ```
 Consequences of this order (tests must pin them):

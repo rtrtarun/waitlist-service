@@ -112,18 +112,20 @@ The "definition" of the system is the offering definition plus the policy it run
 5. Learner deleted while waitlisted: treated as ineligible.
 6. Learner ids must be non-blank, carry no leading or trailing Unicode whitespace (NBSP included) and contain no ISO control character (design-spec 2, rule 7).
 
-**Ids stored before O6.** A PostgreSQL row written earlier may hold an id that is now invalid. `enroll`, `drop`, `status` and the learner PUT refuse it; the reads still list it, and promotion still promotes it in FIFO order. To remove one, rename it (renaming keeps its state and queue position), then drop the new id through the API so that promotion runs. Find such ids with:
+**Ids stored before O6.** A PostgreSQL row written earlier may hold an id that is now invalid. `enroll`, `drop`, `status` and the learner PUT refuse it; the reads still list it, and promotion still promotes it in FIFO order. A response stored under an `Idempotency-Key` for such an id is not replayed: validation precedes the lookup, so the retry gets 400 (stored responses expire after 24 h). To remove one, rename it (renaming keeps its state and queue position), then drop the new id through the API so that promotion runs. Find such ids with (the regex assumes a UTF8 database and `standard_conforming_strings = on`, the default):
 
 ```sql
 SELECT offering_id, learner_id, state FROM registrations
 WHERE learner_id ~ '[\u0001-\u001F\u007F-\u009F]|^[\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]|[\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]$';
 ```
 
-Then, with the stored value written as an escape string (here a newline) and an unused new id:
+Then, with the stored value written as an escape string (here a newline) and an unused new id, lock every offering that holds the id (in `offering_id` order), because the learner row is shared by all of them and is renamed separately:
 
 ```sql
 BEGIN;
-SELECT 1 FROM offerings WHERE offering_id = 'CS201' FOR UPDATE;
+SELECT 1 FROM offerings
+WHERE offering_id IN (SELECT offering_id FROM registrations WHERE learner_id = E'a\nb')
+ORDER BY offering_id FOR UPDATE;
 UPDATE registrations SET learner_id = 'legacy-1' WHERE learner_id = E'a\nb';
 UPDATE learners SET learner_id = 'legacy-1' WHERE learner_id = E'a\nb';
 COMMIT;
