@@ -10,7 +10,7 @@ Companion docs: `04-architecture-contract.md` (fixed contract), `ai-use-log.md`,
 | Dimension | Implemented now | Out of scope (production evolution, see section 9) |
 |---|---|---|
 | Domain | One offering (`CourseOfferingService`), read-only `LearnerDirectory` | Multi-offering registry, terms, catalog, prerequisite graphs |
-| Persistence | In-memory reference implementation, plus PostgreSQL behind the same interface (see architecture.md) | Audit log, versioned migrations (H2-04) |
+| Persistence | In-memory reference implementation, plus PostgreSQL behind the same interface (see architecture.md) | Audit log (versioned Flyway migrations are built, H2-04) |
 | Concurrency | In-memory: one `ReentrantLock` per offering. PostgreSQL: one transaction holding `FOR UPDATE` on the offering row | Partitioned ownership for hot offerings |
 | Eligibility | Fixed policy: reject on join, skip-and-retain on promotion | Configurable rules, external transcript service |
 | Interface | Java API, demo CLI, HTTP API with OpenAPI contract, bearer JWT authentication with RBAC + ownership (security-design.md, tasks S1; implemented in a wrapper, so this core is unchanged) | gRPC, async notifications |
@@ -131,7 +131,7 @@ State is proportional to current learners only: two linked hash sets of ids plus
 4. **Immutable capacity:** raising capacity (which must promote several learners atomically) is not supported.
 5. **Linear promotion scan** if many head-of-queue learners are ineligible.
 6. **Directory vs service race:** a learner's eligibility can change between the directory read and the seat assignment; accepted because both happen within the same lock acquisition and eligibility is a point-in-time check.
-7. **Verification status:** the full suite of 623 tests passes in Docker (2026-12-13), and the end-to-end suite passes on the built image (`docker compose --profile test run --rm tests`, `Failures: 0, Errors: 0, Skipped: 0`), including the shared suite against PostgreSQL. The shared domain suite described in this document is unchanged (20 original tests on each store, plus 14 paging and summary tests on each, and 2 in-memory-specific tests) and is also run as model-based properties against a reference model. See architecture.md section 12 for the breakdown and ai-use-log Entry 2 for the original 46-test run.
+7. **Verification status:** the full suite of 647 tests passes in Docker (`docker compose --profile test run --rm tests`, `Failures: 0, Errors: 0, Skipped: 0`, 2026-12-25, `master` after PR #54), including the shared suite against PostgreSQL; the end-to-end suite runs in CI on the built image. The shared domain suite described in this document keeps its 20 original tests on each store; 14 paging and summary and 4 self-status tests were added beside them, with 3 in-memory-specific tests, and it is also run as model-based properties against a reference model. See architecture.md section 12 for the breakdown and ai-use-log Entry 2 for the original 46-test run.
 
 ## 9. Evolution to a multi-node system (informational, not implemented)
 

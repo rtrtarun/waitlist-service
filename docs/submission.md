@@ -12,7 +12,7 @@ Status key: **Done** (verified), **Planned** (designed, task ID given), **Gap** 
 | 3 | Drop opens a seat and promotes the earliest eligible learner | Done | `dropPromotesEarliestWaitlistedLearner`, `dropWithEmptyWaitlistOpensSeat` |
 | 4 | Ineligible learner not enrolled or promoted; skip/retain policy consistent | Done | Policy stated in design-spec section 2 (reject on enroll; skip-and-retain at promotion); `ineligibleLearnerAtFrontIsSkippedButRetainedThenPromotedLater`, `whenEveryWaitlistedLearnerIsIneligibleNobodyIsPromoted`, `removedLearnerOnWaitlistIsSkipped` |
 | 5 | Invalid requests and duplicate drops: clear results, no corruption | Done | `invalidIdsReturnInvalidRequestAndLeaveStateUnchanged`, `unknownAndRepeatedDropsReturnNotEnrolled`; snapshot equality before/after |
-| 6 | Tests for capacity, full, duplicates, FIFO, prerequisite failure, invalid/repeated drops; concurrency test | Done | Shared suite of 20 tests run against both stores, plus start-latch concurrency tests (20 threads for 5 seats; mixed enroll/drop), five jqwik properties per store, a PostgreSQL integration suite and 14 architecture tests; 623 tests green in Docker, 0 failures, 0 skipped, plus an end-to-end suite on the built image (2026-12-13) |
+| 6 | Tests for capacity, full, duplicates, FIFO, prerequisite failure, invalid/repeated drops; concurrency test | Done | Shared suite of 20 tests run against both stores, plus start-latch concurrency tests (20 threads for 5 seats; mixed enroll/drop), five jqwik properties per store, a PostgreSQL integration suite and 14 architecture tests; 647 tests green in Docker, 0 failures, 0 skipped (2026-12-25, `master` after PR #54), plus an end-to-end suite on the built image |
 | 7 | AI used; prompts, responses, accept/edit/reject, verification recorded | Done | `docs/ai-use-log.md` (Entries 1 to 24): each entry records the prompt as a summary, the response, accept/edit/reject and the verification. SUB-02 was closed by owner decision (2026-12-13): the prompts are summaries, not verbatim text |
 
 ## 2. Deliverables
@@ -66,12 +66,12 @@ Risk, stated plainly: an assessor grading strictly against the scope boundaries 
 
 | Leave for after submission | Why |
 |---|---|
-| T-09 performance figures | No latency target in the brief |
+| T-09 performance figures | No latency target in the brief. Built after submission (`perf/README.md`) |
 | ~~H2-03 metrics and OTLP export~~ | Built anyway at the owner's request (section 7) |
 | ~~H2-04 Flyway~~ | Built: versioned migrations V1 (baseline) and V2 (audit columns) |
 | ~~H2-08 DB roles~~ | Built: a migrator role owns the schema; the API serves requests with a DML-only role |
-| H2-07 idempotency keys | Owner action O5 approved 2026-12-25; built after submission |
-| S1-10 self-status | Owner action O2 approved 2026-12-25; built after submission (PR #51) |
+| ~~H2-07 idempotency keys~~ | Owner action O5 approved 2026-12-25; built after submission (PR #55) |
+| S1-10 self-status | Owner action O2 approved 2026-12-25; built after submission (PR #51) and merged |
 
 ## 6. Submission tasks
 Defined in `docs/implementation/README.md` section 4, milestone SUB:
@@ -94,5 +94,7 @@ The owner chose to submit before the whole cut line in section 5 was built. Stat
 | H2-01 paginated waitlist | Included: `GET /v1/offering/waitlist` (keyset paging) and `/summary`; the lists in `GET /v1/offering` are deprecated, not removed |
 | H2-03 OTLP telemetry | Included: logs, metrics and traces over OTLP through the OpenTelemetry Java agent and API; off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set |
 | T-10 test documentation sync | Done as part of SUB-01 for the figures that changed |
+
+Built after the submission tag, on `master` (2026-12-25), and so not in the `submission-v1` archive: the T-08 coverage and mutation gates, the T-09 performance figures, H2-04 Flyway migrations and S1-10 self-status.
 
 None of the missing items is an assessment acceptance criterion; all are production-hardening extras the owner had added beyond the brief.

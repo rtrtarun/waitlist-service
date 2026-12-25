@@ -3,7 +3,7 @@
 Companion to [architecture.md](architecture.md), which describes what is built and verified today. This document maps the production-grade backend checklist onto the waitlist service: the target design, the current state per item, the gap, and the migration path. Nothing here changes the code; status is stated as of the current repository.
 
 ## 1. How to read this document
-- **Current** = verified in the repository (623 tests passing in Docker, from a real run on 2026-12-13; breakdown in architecture.md section 12).
+- **Current** = verified in the repository (647 tests passing in Docker, from a real run on 2026-12-25, `master` after PR #54; breakdown in architecture.md section 12).
 - **Target** = what the checklist asks for, applied to this domain.
 - **Gap** = what stands between them. "None" means already satisfied.
 - The domain rules (eligibility, FIFO, skip-and-retain, atomic drop+promote) are fixed and carry over unchanged. Only the technology around them changes.
@@ -74,14 +74,14 @@ Domain-specific persistence rules that must survive the migration: one row per l
 |---|---|---|---|
 | Health and metrics | `/v1/health` liveness, `/v1/health/ready` readiness (H2-02), OTLP metrics (H2-03: counts by status, promotions, skipped learners, request duration, pool and JVM metrics) | Actuator `/actuator/health/liveness` and `/readiness` (readiness includes DB), Prometheus metrics: enroll/drop counts by status, promotions, skipped-learner count, lock wait time, pool usage | Add readiness + metrics. High |
 | Logging and tracing | JSON logs on standard output with `requestId` (H2-05) and OTLP logs, metrics and traces with `trace_id` and `span_id` (H2-03), both done | JSON logs (Logback + Logstash encoder) with `traceId`/`spanId` and `offeringId`/`learnerId` as fields; Micrometer Tracing + OpenTelemetry | Add. Medium |
-| Testing pyramid | JUnit 5; abstract behavioral suite on both implementations; jqwik property tests against a reference model on both stores; PostgreSQL integration tests (restart, drift, migration, two-instance bursts, outage); security unit tests; HTTP tests with every exchange validated against the OpenAPI file; real PostgreSQL via Compose test profile; ArchUnit rules; Testcontainers for the PostgreSQL suite; JaCoCo report; CI on every PR (not built: end-to-end, coverage and mutation gates, T-07 and T-08); on-demand load figures, no gate (T-09, `perf/README.md`: 2026-12-25, one instance, pool 10, shared laptop, indicative only; at 10/50/100 clients enroll p95 334/1687/1476 ms, drop p95 506/872/1619 ms, mean pool wait 0.2/317/488 ms) | Keep unit/behavioral suite; Mockito only at true boundaries; replace the Compose-based DB tests with Testcontainers so CI needs only Docker; add a high-contention concurrency test against PostgreSQL | Swap to Testcontainers. Medium |
+| Testing pyramid | JUnit 5; abstract behavioral suite on both implementations; jqwik property tests against a reference model on both stores; PostgreSQL integration tests (restart, drift, migration, two-instance bursts, outage); security unit tests; HTTP tests with every exchange validated against the OpenAPI file; real PostgreSQL via Compose test profile; ArchUnit rules; Testcontainers for the PostgreSQL suite; end-to-end suite on the built image (T-07); JaCoCo coverage gate and an on-demand PIT mutation profile (T-08); CI on every PR; on-demand load figures, no gate (T-09, `perf/README.md`: 2026-12-25, one instance, pool 10, shared laptop, indicative only; at 10/50/100 clients enroll p95 334/1687/1476 ms, drop p95 506/872/1619 ms, mean pool wait 0.2/317/488 ms) | Keep unit/behavioral suite; Mockito only at true boundaries; replace the Compose-based DB tests with Testcontainers so CI needs only Docker; add a high-contention concurrency test against PostgreSQL | Swap to Testcontainers. Medium |
 | Containerization | Multi-stage build, JRE-only image, non-root user, `-XX:MaxRAMPercentage=75` | Distroless or Alpine JRE (or Cloud Native Buildpacks), read-only root filesystem, container health probe against readiness, SBOM/image scan in CI | Minor hardening. Low |
 
 ## 8. Migration path
 Order is by risk reduction per unit of work. Each step keeps the abstract behavioral suite green on both implementations.
 
 **Incremental path (no framework change)**
-1. Authentication and authorization per security-design.md (tasks S1-01 to S1-09): implemented (S1-01 to S1-09), including the S1-08 security review. The remaining steps are tasks H2-01 and H2-03 to H2-08 there (H2-02 readiness and H2-06 Testcontainers are done).
+1. Authentication and authorization per security-design.md (tasks S1-01 to S1-09): implemented (S1-01 to S1-09), including the S1-08 security review. H2-01 to H2-06 there are done; H2-07 (idempotency keys) and H2-08 (database least privilege) are in progress.
 2. Pagination on the waitlist, counts-only snapshot (done, H2-01).
 3. RFC 9457 error bodies (done, S1-04); readiness probe with a DB check (done, H2-02); metrics over OTLP (done, H2-03).
 4. Flyway versioned migrations and audit columns (done, H2-04).
