@@ -162,6 +162,7 @@ The script exits non-zero on the first failing phase and always removes its own 
 ### 6.9 Performance (T-09, after submission)
 - An on-demand load script against the `e2e` stack. It reports p50, p95 and p99 latency and throughput for enroll and drop at 10, 50 and 100 concurrent clients, plus Hikari pool wait.
 - No gate: the brief sets no latency target. Figures go to the AI log and production-architecture.md.
+- Status: recorded 2026-12-25 in `perf/README.md`, measured on a shared machine (indicative only).
 
 ## 7. Traceability: PDF acceptance criteria to test levels
 | # | Criterion | Domain (both stores) | Property | PostgreSQL integration | HTTP and contract | E2E |
