@@ -198,6 +198,7 @@ The service reads **environment variables** only. Docker Compose sets them from 
 | `DB_USER`, `DB_PASSWORD` | `waitlist`, none | Database account of the connection pool. Needs DML only when the migrator is set |
 | `DB_MIGRATOR_USER`, `DB_MIGRATOR_PASSWORD` | none | Account for the start-up schema migration (DDL). Set both or neither: one alone stops the start-up. With neither, migrations run as `DB_USER` (a warning is logged), which then needs DDL rights. Do not mix the two modes against one database: objects created by another owner get no app grants |
 | `DB_POOL_SIZE` | `10` | HikariCP pool size |
+| `IDEMPOTENCY_MAX_ENTRIES` | `10000` | In-memory store only: stored `Idempotency-Key` responses kept, oldest evicted first |
 | `PORT` | `8080` | Listen port |
 | `BIND_ADDRESS` | loopback | Set to `0.0.0.0` in containers (the image does this) |
 | `POSTGRES_PASSWORD` | none | Compose only: password of the bundled PostgreSQL's bootstrap superuser, which the API does not use |
@@ -288,6 +289,12 @@ The examples run against `docker compose up` with the defaults (`CS201`, capacit
 | `GET /v1/offering` | 403 | yes | yes |
 | `GET`, `PUT` or `DELETE /v1/offering/enrollments/{id}` | own id only | any id | any id |
 | `PUT /v1/learners/{id}` | 403 | 403 | yes |
+
+**Safe retries.** `PUT` and `DELETE` on an enrollment accept an optional `Idempotency-Key` header (1 to 255 visible ASCII characters, a new random value such as a UUID for each intended operation). For 24 hours the same caller, method, learner and key get the stored status and body again and nothing runs, so a delayed retry of an enroll cannot re-enroll a learner who has since dropped. The same key with a different query string or body gets 422; an invalid key gets 400. Domain outcomes are stored (also 404, 409 and 422); 401, 403 and 500 are not. The in-memory store keeps at most `IDEMPOTENCY_MAX_ENTRIES` responses; an evicted key behaves like a new one.
+
+```bash
+curl -X PUT -H "Authorization: Bearer $ADA" -H "Idempotency-Key: 6f1c2c0e-9a3b-4a5e-9d2e-0b7c1f4a8e21" localhost:8080/v1/offering/enrollments/ada
+```
 
 No token or a bad one gets 401 with `WWW-Authenticate: Bearer`; a valid token without the right role or target gets 403. Errors are `application/problem+json`.
 
@@ -440,7 +447,6 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 
 1. **Deprecated lists**: `GET /v1/offering` still returns both lists (deprecated); the waitlist is paged at `GET /v1/offering/waitlist` and counted at `GET /v1/offering/summary`. Removing the lists is an owner decision.
 2. **Coverage and mutation gates** (T-08) and **performance figures** (T-09).
-3. **After submission**: idempotency keys.
 
 **Known issues**
 

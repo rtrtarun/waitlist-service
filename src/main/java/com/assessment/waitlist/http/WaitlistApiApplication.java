@@ -16,6 +16,7 @@ import com.assessment.waitlist.security.TokenVerifier;
 import com.zaxxer.hikari.HikariDataSource;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.time.Clock;
 
 /**
  * Entry point. Configuration via environment variables (all optional unless noted):
@@ -26,6 +27,8 @@ import java.net.InetSocketAddress;
  *       when DATABASE_URL is set the PostgreSQL store is used, otherwise state is in memory</li>
  *   <li>DB_MIGRATOR_USER, DB_MIGRATOR_PASSWORD (both or neither): the account for the start-up schema migration,
  *       so that DB_USER needs DML rights only; without them the migration runs as DB_USER</li>
+ *   <li>IDEMPOTENCY_MAX_ENTRIES (10000): stored Idempotency-Key responses the in-memory store keeps, oldest
+ *       evicted first; not used with PostgreSQL</li>
  *   <li>AUTH_ISSUER, AUTH_AUDIENCE (required), exactly one of AUTH_JWKS_URL or AUTH_HMAC_SECRET (required),
  *       AUTH_ROLES_CLAIM (roles): see security-design 4.5; startup fails, before any database work, with
  *       a message naming the variable (never its value). HMAC mode is for development: mint tokens with
@@ -85,7 +88,8 @@ public final class WaitlistApiApplication {
         } else {
             var memRegistry = new InMemoryLearnerDirectory();
             registry = memRegistry;
-            var memService = new InMemoryCourseOfferingService(config, memRegistry);
+            var memService = new InMemoryCourseOfferingService(config, memRegistry, Clock.systemUTC(),
+                    cfg.idempotencyMaxEntries());
             service = memService;
             readiness = memService;
             LOG.log(System.Logger.Level.INFO, "Store: in-memory (set DATABASE_URL to use PostgreSQL)");

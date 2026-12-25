@@ -28,6 +28,7 @@ class AppConfigTest {
         assertEquals("waitlist", c.dbUser());
         assertEquals("", c.dbPassword());
         assertEquals(10, c.dbPoolSize());
+        assertEquals(10_000, c.idempotencyMaxEntries());
     }
 
     @Test
@@ -45,7 +46,7 @@ class AppConfigTest {
     void validValuesAreParsed() {
         AppConfig c = AppConfig.fromEnv(Map.of("PORT", "9000", "BIND_ADDRESS", "127.0.0.1",
                 "OFFERING_ID", "X1", "CAPACITY", "5", "DATABASE_URL", "jdbc:postgresql://h:5432/d",
-                "DB_USER", "u", "DB_PASSWORD", "p", "DB_POOL_SIZE", "3"));
+                "DB_USER", "u", "DB_PASSWORD", "p", "DB_POOL_SIZE", "3", "IDEMPOTENCY_MAX_ENTRIES", "7"));
         assertEquals(9000, c.port());
         assertEquals("127.0.0.1", c.bindAddress().getHostAddress());
         assertEquals("X1", c.offering().offeringId());
@@ -54,6 +55,7 @@ class AppConfigTest {
         assertEquals("u", c.dbUser());
         assertEquals("p", c.dbPassword());
         assertEquals(3, c.dbPoolSize());
+        assertEquals(7, c.idempotencyMaxEntries());
     }
 
     @Test
@@ -77,6 +79,8 @@ class AppConfigTest {
             "CAPACITY, -3",
             "DB_POOL_SIZE, notanumber",
             "DB_POOL_SIZE, 0",
+            "IDEMPOTENCY_MAX_ENTRIES, notanumber",
+            "IDEMPOTENCY_MAX_ENTRIES, 0",
             "OFFERING_ID, ' padded '",
             "BIND_ADDRESS, 'no such host.invalid'"
     })

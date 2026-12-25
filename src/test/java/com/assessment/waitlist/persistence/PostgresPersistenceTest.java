@@ -92,7 +92,8 @@ class PostgresPersistenceTest {
     private static final OfferingConfig CONFIG = new OfferingConfig(OFFERING, 3, Set.of(PREREQ));
     private static final Set<String> SCHEMA_OBJECTS = Set.of("offerings", "offerings_pkey", "learners",
             "learners_pkey", "registrations", "registrations_pkey", "registration_seq", "idx_registrations_queue",
-            "flyway_schema_history", "flyway_schema_history_pk", "flyway_schema_history_s_idx");
+            "flyway_schema_history", "flyway_schema_history_pk", "flyway_schema_history_s_idx",
+            "idempotency_keys", "idempotency_keys_pkey", "idx_idempotency_keys_created");
     private static final int ROUNDS_OF_CONCURRENT_MIGRATION = 10;
     private static final int BURST_ROUNDS = 5;
     /**
@@ -290,7 +291,7 @@ class PostgresPersistenceTest {
         Database.migrate(ds);
         Database.migrate(ds);
 
-        assertEquals(List.of("0", "1", "2"), appliedVersions(ds));
+        assertEquals(List.of("0", "1", "2", "3"), appliedVersions(ds));
         assertEquals(SCHEMA_OBJECTS, catalog(schema).keySet());
         assertAuditColumns(ds);
         PostgresLearnerDirectory directory = new PostgresLearnerDirectory(ds);
@@ -320,13 +321,13 @@ class PostgresPersistenceTest {
     }
 
     @Test
-    void freshDatabaseAppliesBothVersionsAndHasAuditColumns() throws SQLException {
+    void freshDatabaseAppliesAllVersionsAndHasAuditColumns() throws SQLException {
         String schema = freshSchema("h204_fresh");
         HikariDataSource ds = openPool(schemaUrl(schema), 1);
 
         Database.migrate(ds);
 
-        assertEquals(List.of("1", "2"), appliedVersions(ds));
+        assertEquals(List.of("1", "2", "3"), appliedVersions(ds));
         assertAuditColumns(ds);
     }
 
@@ -348,7 +349,7 @@ class PostgresPersistenceTest {
             });
 
             assertEquals(List.of(true, true, true, true), done);
-            assertEquals(List.of("0", "1", "2"), appliedVersions(ds));
+            assertEquals(List.of("0", "1", "2", "3"), appliedVersions(ds));
             ds.close();
         }
     }
@@ -372,7 +373,7 @@ class PostgresPersistenceTest {
         }
 
         String logged = out.toString(StandardCharsets.UTF_8);
-        assertTrue(logged.contains("Schema migrations applied: 2"), "the handler must see the migration");
+        assertTrue(logged.contains("Schema migrations applied: 3"), "the handler must see the migration");
         assertFalse(logged.contains("jdbc:"), "the JDBC URL must not be logged");
         assertFalse(logged.contains(canary), "no parameter of the JDBC URL must be logged");
     }
@@ -446,11 +447,11 @@ class PostgresPersistenceTest {
     private static void assertAuditColumns(DataSource ds) throws SQLException {
         try (Connection c = ds.getConnection(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
                 "SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() "
-                        + "AND table_name IN ('offerings', 'learners', 'registrations') "
+                        + "AND table_name IN ('offerings', 'learners', 'registrations', 'idempotency_keys') "
                         + "AND column_name IN ('created_at', 'updated_at') "
                         + "AND is_nullable = 'NO' AND column_default IS NOT NULL")) {
             assertTrue(rs.next());
-            assertEquals(6, rs.getInt(1));
+            assertEquals(8, rs.getInt(1));
         }
     }
 

@@ -1,15 +1,18 @@
 package com.assessment.waitlist.persistence;
 
-import com.assessment.waitlist.api.CourseOfferingService;
+import com.assessment.waitlist.api.IdempotentOfferingService;
 import com.assessment.waitlist.api.StoreReadiness;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.DropStatus;
 import com.assessment.waitlist.model.EnrollResult;
 import com.assessment.waitlist.model.EnrollStatus;
+import com.assessment.waitlist.model.IdempotencyContext;
+import com.assessment.waitlist.model.IdempotentOutcome;
 import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.StoredResponse;
 import com.assessment.waitlist.model.RegistrationState;
 import com.assessment.waitlist.model.RegistrationStatus;
 import com.assessment.waitlist.model.WaitlistPage;
@@ -32,6 +35,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 import javax.sql.DataSource;
 
 /**
@@ -43,7 +47,9 @@ import javax.sql.DataSource;
  * Policy is identical to the in-memory service. One difference: a database error while evaluating a
  * waitlisted candidate aborts the whole drop (rolled back, seat not lost) instead of skipping the candidate.
  */
-public final class PostgresCourseOfferingService implements CourseOfferingService, StoreReadiness {
+public final class PostgresCourseOfferingService implements IdempotentOfferingService, StoreReadiness {
+    /** Expired stored responses deleted per keyed request: bounded work under the offering lock. */
+    private static final int PURGE_BATCH = 100;
     private static final Duration READINESS_TIMEOUT = Duration.ofSeconds(2);
     /** Probes run here so the 2 s bound also covers waiting for a pooled connection (Hikari waits up to 10 s). */
     private static final ExecutorService PROBES = Executors.newVirtualThreadPerTaskExecutor();
@@ -75,6 +81,30 @@ public final class PostgresCourseOfferingService implements CourseOfferingServic
                     "learnerId must be non-blank with no leading/trailing whitespace.");
         }
         return inTransaction("drop", c -> doDrop(c, learnerId));
+    }
+
+    @Override
+    public IdempotentOutcome<EnrollResult> enroll(String learnerId, IdempotencyContext context,
+                                                  Function<EnrollResult, StoredResponse> encoder) {
+        Objects.requireNonNull(context);
+        Objects.requireNonNull(encoder);
+        if (!isValidId(learnerId)) {
+            EnrollResult invalid = enroll(learnerId);
+            return new IdempotentOutcome.Executed<>(invalid, encoder.apply(invalid));
+        }
+        return inTransaction("enroll", c -> once(c, context, x -> doEnroll(x, learnerId), encoder));
+    }
+
+    @Override
+    public IdempotentOutcome<DropResult> drop(String learnerId, IdempotencyContext context,
+                                              Function<DropResult, StoredResponse> encoder) {
+        Objects.requireNonNull(context);
+        Objects.requireNonNull(encoder);
+        if (!isValidId(learnerId)) {
+            DropResult invalid = drop(learnerId);
+            return new IdempotentOutcome.Executed<>(invalid, encoder.apply(invalid));
+        }
+        return inTransaction("drop", c -> once(c, context, x -> doDrop(x, learnerId), encoder));
     }
 
     @Override
@@ -239,6 +269,61 @@ public final class PostgresCourseOfferingService implements CourseOfferingServic
                 ? "Dropped; promoted " + promoted + "."
                 : "Dropped; no eligible waitlisted learner to promote.";
         return new DropResult(DropStatus.DROPPED, droppedId, Optional.ofNullable(promoted), skipped, reason);
+    }
+
+    // ---- idempotency (same transaction and connection as the operation, after the offering row lock) ----
+
+    /**
+     * Replays a live stored response, or runs the operation and stores its response; both commit together. The
+     * offering row lock is already held, so a concurrent request with the same scope waits here and then, in READ
+     * COMMITTED, sees the committed row.
+     */
+    private <R> IdempotentOutcome<R> once(Connection c, IdempotencyContext context, TxWork<R> operation,
+                                          Function<R, StoredResponse> encoder) throws SQLException {
+        purgeExpired(c);
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT request_hash, status, body FROM idempotency_keys WHERE offering_id = ? AND scope_hash = ? "
+                        + "AND created_at > now() - make_interval(secs => ?)")) {
+            ps.setString(1, config.offeringId());
+            ps.setString(2, context.scopeHash());
+            ps.setDouble(3, RETENTION.toSeconds());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getString(1).equals(context.requestHash())
+                            ? new IdempotentOutcome.Replayed<>(new StoredResponse(rs.getInt(2), rs.getString(3)))
+                            : new IdempotentOutcome.KeyReused<>();
+                }
+            }
+        }
+        R result = operation.run(c);
+        StoredResponse response = encoder.apply(result);
+        // An expired row of this scope may still be there: replace it.
+        try (PreparedStatement ps = c.prepareStatement(
+                "INSERT INTO idempotency_keys (offering_id, scope_hash, request_hash, status, body) "
+                        + "VALUES (?, ?, ?, ?, ?) ON CONFLICT (offering_id, scope_hash) DO UPDATE SET "
+                        + "request_hash = excluded.request_hash, status = excluded.status, body = excluded.body, "
+                        + "created_at = now(), updated_at = now()")) {
+            ps.setString(1, config.offeringId());
+            ps.setString(2, context.scopeHash());
+            ps.setString(3, context.requestHash());
+            ps.setInt(4, response.status());
+            ps.setString(5, response.body());
+            ps.executeUpdate();
+        }
+        return new IdempotentOutcome.Executed<>(result, response);
+    }
+
+    private void purgeExpired(Connection c) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "DELETE FROM idempotency_keys WHERE offering_id = ? AND scope_hash IN (SELECT scope_hash "
+                        + "FROM idempotency_keys WHERE offering_id = ? AND created_at <= now() - make_interval(secs => ?) "
+                        + "ORDER BY created_at LIMIT ?)")) {
+            ps.setString(1, config.offeringId());
+            ps.setString(2, config.offeringId());
+            ps.setDouble(3, RETENTION.toSeconds());
+            ps.setInt(4, PURGE_BATCH);
+            ps.executeUpdate();
+        }
     }
 
     // ---- helpers ----

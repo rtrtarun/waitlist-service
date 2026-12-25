@@ -21,6 +21,7 @@ record AppConfig(
         String dbUser,
         String dbPassword,
         int dbPoolSize,
+        int idempotencyMaxEntries,
         Optional<Migrator> migrator
 ) {
     /** The account for the start-up migration (DDL). Absent: the migration runs as DB_USER. */
@@ -62,8 +63,14 @@ record AppConfig(
         if (poolSize < 1) {
             throw invalid("DB_POOL_SIZE");
         }
+        // in-memory store only; the same default as InMemoryCourseOfferingService (http may not depend on service)
+        int maxStored = intVar(env, "IDEMPOTENCY_MAX_ENTRIES", "10000");
+        if (maxStored < 1) {
+            throw invalid("IDEMPOTENCY_MAX_ENTRIES");
+        }
         return new AppConfig(port, address, offering, databaseUrl,
-                get(env, "DB_USER", "waitlist"), get(env, "DB_PASSWORD", ""), poolSize, migrator(env));
+                get(env, "DB_USER", "waitlist"), get(env, "DB_PASSWORD", ""), poolSize, maxStored,
+                migrator(env));
     }
 
     /** Both variables or neither: half a setting must not silently fall back to DB_USER. */

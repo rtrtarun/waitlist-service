@@ -245,6 +245,13 @@ Not yet performed; to run after tests are green: `/code-review high`, `/simplify
 - **Files:** `api/CourseOfferingService`, `model/RegistrationStatus`, `RegistrationState`, both services, `SecuredWaitlistService`, `http/*`, `openapi.yaml`, tests, docs.
 - **Verification (executed):** `docker compose --profile test run --rm tests` after the review fixes: `Tests run: 640, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`; `testdb` stopped.
 
+## Entry 35: H2-07 Idempotency-Key on enroll and drop
+- **Prompt (summary):** Dispatch H2-07 (Careful; O5 approved 2026-12-25) to the `implementer` agent: optional `Idempotency-Key` on PUT and DELETE enrollment, scoped SHA-256, replay for 24 h, 422 on a different request, stored in the same transaction. A second run merged `master` (H2-04, S1-10) into the branch.
+- **AI response summary:** new `IdempotentOfferingService` implemented by both stores, migration V3, authorization before any lookup, `openapi.yaml`, docs and tests. The status route of S1-10 ignores the header. Open: no per-subject quota on PostgreSQL, so keyed requests grow the table for 24 h.
+- **Decision:** Edited after review (no Critical). Fixed: an invalid key was answered 400 before the permission check (now 403 first); the in-memory store grew without bound (now capped, `IDEMPOTENCY_MAX_ENTRIES`); security-design 7 and 8, the encoder contract and contract coverage. Owner decision 2026-12-25: no in-app cap on the PostgreSQL table; a per-subject gateway rate limit is required before production.
+- **Files:** `api/IdempotentOfferingService`, `model/Idempotency*`, `model/StoredResponse`, both offering services, `SecuredWaitlistService`, `WaitlistHttpServer`, `db/migration/V3__idempotency_keys.sql`, `openapi.yaml`, tests, `README.md`, `docs/*`.
+- **Verification (executed):** `docker compose --profile test run --rm tests`: `Tests run: 681, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met`, `BUILD SUCCESS`. `docker compose build api` succeeded. `bash scripts/e2e.sh`: `e2e: PASSED (all three phases)`. No smoke call.
+
 ## Entry 36: H2-08 database least privilege
 - **Prompt (summary):** An agent was asked to build H2-08 (Careful): a migrator role for DDL and a DML-only app role, both created by Compose, including tables added by later migrations, then to merge `master` and verify again.
 - **AI response summary:** `docker/postgres/roles.sql` (default privileges, hand-over of existing objects) with `init-roles.sh`; `DB_MIGRATOR_USER`/`DB_MIGRATOR_PASSWORD` used only by `Database.migrate`; `scripts/e2e.sh` generates the role passwords; `PostgresLeastPrivilegeTest` runs the real SQL file.

@@ -81,19 +81,23 @@ class PostgresLeastPrivilegeTest {
         try (Connection c = pool.getConnection(); Statement st = c.createStatement()) {
             List<String> tables = column(c, "SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
                     + "AND tablename <> 'flyway_schema_history'");
-            assertEquals(Set.of("offerings", "learners", "registrations", "later_feature"), Set.copyOf(tables));
+            assertEquals(Set.of("offerings", "learners", "registrations", "idempotency_keys", "later_feature"),
+                    Set.copyOf(tables));
             c.setAutoCommit(false);
             // Fixed statements: the assertion above pins the set of tables. Referencing rows are deleted first.
             for (String dml : List.of(
                     "SELECT * FROM registrations", "SELECT * FROM offerings", "SELECT * FROM learners",
-                    "SELECT * FROM later_feature",
+                    "SELECT * FROM later_feature", "SELECT * FROM idempotency_keys",
                     "UPDATE registrations SET state = state", "UPDATE offerings SET capacity = capacity",
                     "UPDATE learners SET completed_courses = completed_courses", "UPDATE later_feature SET v = v",
+                    "UPDATE idempotency_keys SET status = status",
                     "DELETE FROM registrations", "DELETE FROM offerings", "DELETE FROM learners",
-                    "DELETE FROM later_feature")) {
+                    "DELETE FROM later_feature", "DELETE FROM idempotency_keys")) {
                 st.execute(dml);
             }
             st.executeUpdate("INSERT INTO offerings (offering_id, capacity, prerequisites) VALUES ('X', 1, '{}')");
+            st.executeUpdate("INSERT INTO idempotency_keys (offering_id, scope_hash, request_hash, status, body) "
+                    + "VALUES ('X', 's', 'r', 200, '{}')");
             st.executeUpdate("INSERT INTO later_feature (v) VALUES ('x')"); // uses the table's own sequence
             List<String> sequences = column(c,
                     "SELECT sequencename FROM pg_sequences WHERE schemaname = 'public'");
