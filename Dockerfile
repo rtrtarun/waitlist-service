@@ -17,11 +17,14 @@ RUN mvn -q -B dependency:go-offline
 COPY src ./src
 RUN mvn -q -B -DskipTests package
 
-FROM eclipse-temurin:21-jre
+# Named for release.yml, which never takes this stage from the layer cache: a cached upgrade layer misses newer fixes.
+FROM eclipse-temurin:21-jre AS runtime
 # Pick up OS security fixes the base image has not rebuilt yet (the Trivy gate failed on a HIGH glibc CVE with a fix available).
 RUN apt-get update \
     && apt-get -y --no-install-recommends upgrade \
     && rm -rf /var/lib/apt/lists/*
+# The base image's Pebble service manager is unused (the entrypoint execs java) and ships a Go stdlib with HIGH CVEs.
+RUN rm -f /usr/bin/pebble
 RUN useradd --system --uid 10001 --no-create-home waitlist
 WORKDIR /app
 COPY --from=build /build/target/course-waitlist.jar app.jar
