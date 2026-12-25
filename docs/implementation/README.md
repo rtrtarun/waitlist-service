@@ -39,7 +39,7 @@ O1 and O7 are open. Release (owner decision 2026-12-25): version 0.4.0 is approv
 - **HikariCP logging was silent (found in the T-04 review), resolved (H2-05):** HikariCP and the PostgreSQL driver log through `slf4j-jdk14` into the JSON handler, which writes exceptions as class names only. Messages logged by the libraries themselves are not filtered, and pool leak detection is not enabled.
 - **Rollback could mask the original error (found in the T-04 review), fixed (PR #44):** a failing rollback is attached to the original error with `addSuppressed`, `Database.migrate` no longer calls `rollback()`, and a missing offering row throws `OfferingStoreException`.
 - **Fixed in the T-03 follow-up (found in the T-04 review):** the PostgreSQL tests fell back to built-in credentials when `TEST_DATABASE_*` were unset, against rule 10 and test-strategy 4.6. `TestDatabaseEnv` now fails naming the missing variable.
-- Learner ids may contain inner control characters (for example a newline in `a\nb`): the domain rule only rejects leading and trailing whitespace. Logs are protected by sanitization (rule 5); the owner decided on 2026-12-25 to reject them (O6, in progress).
+- **Resolved by O6:** learner ids reject ISO control characters anywhere and Unicode whitespace padding (NBSP included), the same padding predicate as the token `sub`. Log sanitization (rule 5) stays. Ids stored before the change: architecture.md, "Ids stored before O6".
 - The JDK HTTP server answers malformed request URIs (for example `%zz`) with its own HTML 400 before application code runs. Accepted exception, documented in security-design 5.5; do not try to work around it.
 
 ## 4. Task backlog
@@ -227,3 +227,5 @@ Record here any place where the implementation intentionally differs from a desi
 - Readiness test flake (PR #53), detail: `ReadinessPostgresHttpTest.aHangingStoreAnswers503WithinTheBound` timed contract validation too, whose first use loads the OpenAPI file, and failed on a cold CI runner just past the 3.5 s bound. It now times only the HTTP exchange and validates afterwards; the bound is unchanged.
 - Release image fix (PR #54), detail: the runtime stage deletes the unused `/usr/bin/pebble` from the base image (5 HIGH Go stdlib findings), and `release.yml` sets `no-cache-filters: runtime`, because a cached `apt-get upgrade` layer kept `passwd` and `login.defs` at a vulnerable version after the fix was published (cicd.md).
 - Dependencies (rule 9): Jackson 3 BOM pinned to 3.1.10 for CVE fixes in Flyway's transitive jackson-core/databind.
+- O6, detail: the learner id rule is in `model.LearnerIds`; the token verifier delegates its padding check to it.
+- O6, existing data: ids stored before the change are not migrated and the API refuses them; removal is a rename by SQL, then a drop through the API (architecture.md). Promotion still promotes them.

@@ -1,5 +1,6 @@
 package com.assessment.waitlist.security;
 
+import com.assessment.waitlist.model.LearnerIds;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.KeySourceException;
@@ -225,9 +226,9 @@ public final class JwtTokenVerifier implements TokenVerifier {
         return new Principal(subject, rolesOf(claims));
     }
 
-    /** Java whitespace (tab, newline, ASCII and most Unicode spaces) or any Unicode space separator (NBSP). */
+    /** The padding predicate shared with the learner id rule ({@link LearnerIds#isPadding}). */
     static boolean isPadding(char c) {
-        return Character.isWhitespace(c) || Character.isSpaceChar(c);
+        return LearnerIds.isPadding(c);
     }
 
     private static SignedJWT parseSigned(String token) throws AuthenticationException {

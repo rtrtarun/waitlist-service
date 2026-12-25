@@ -433,7 +433,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 - `GET /v1/offering` still returns the full lists (deprecated, staff-only). Use `GET /v1/offering/waitlist?after=&limit=` (1 to 100, default 50) and `GET /v1/offering/summary`.
 - A learner who becomes eligible while waitlisted is only reconsidered at the next drop (there is no eligibility-change event).
 - Promotion scans the waitlist linearly. One lock or row lock per offering serializes its operations: correct, but a hot offering is a single queue.
-- Learner ids may contain inner control characters (for example a newline). Logs are sanitized (control characters and quotes escaped); the owner decided on 2026-12-25 that ids will reject them (O6, in progress).
+- Learner ids reject control characters and whitespace padding, but accept zero-width and look-alike characters (for example U+200B), so two ids can look identical.
 - A malformed URL escape such as `%zz` gets a plain-HTML 400 from the JDK server itself, before application code runs (an accepted exception; see security-design 5.5).
 - Migrations run at start-up with the application's database user, which therefore needs DDL rights. `updated_at` has a default only: nothing advances it on update.
 

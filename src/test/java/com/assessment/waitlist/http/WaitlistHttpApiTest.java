@@ -591,7 +591,25 @@ class WaitlistHttpApiTest {
         edgeRow("a%2Fb", 404, "\"learnerId\":\"a/b\"", JSON_TYPE);
         edgeRow("a+b", 404, "\"learnerId\":\"a+b\"", JSON_TYPE);
         edgeRow("%FF", 404, "\"learnerId\":\"�\"", JSON_TYPE);
-        edgeRow("a%0Ab", 404, "\"learnerId\":\"a\\nb\"", JSON_TYPE);
+    }
+
+    @Test
+    void edgeControlCharactersAndUnicodePadding() throws Exception {
+        edgeRow("a%0Ab", 400, "\"status\":\"INVALID_REQUEST\"", JSON_TYPE);
+        for (String segment : new String[] {"a%09b", "a%00b", "a%7Fb", "a%C2%85b", "%C2%A0a", "a%C2%A0", "a%E2%80%83"}) {
+            edgeRow(segment, 400, "\"status\":\"INVALID_REQUEST\"", JSON_TYPE);
+        }
+        edgeRow("a%C2%A0b", 404, "\"learnerId\":\"a\u00A0b\"", JSON_TYPE);
+    }
+
+    @Test
+    void learnerPutRejectsControlCharactersAndUnicodePaddingInTheId() throws Exception {
+        for (String segment : new String[] {"a%0Ab", "%C2%A0a"}) {
+            HttpResponse<String> res = sendAs(adminToken, "PUT", "/v1/learners/" + segment + "?completedCourses=CS101");
+            assertEquals(400, res.statusCode(), segment);
+            assertTrue(res.body().contains("\"code\":\"BAD_REQUEST\""), res.body());
+            assert403(sendAs(learnerA, "PUT", "/v1/learners/" + segment + "?completedCourses=CS101"));
+        }
     }
 
     @Test
