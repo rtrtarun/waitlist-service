@@ -101,7 +101,7 @@ Reasons and alternatives are in [design-spec.md](docs/design-spec.md).
 
 **Persistence**
 - PostgreSQL through JDBC and HikariCP. Each operation is one transaction holding a row lock on the offering, so drop and promotion are atomic across API instances.
-- An idempotent schema migration runs at start-up under an advisory lock.
+- Flyway applies versioned schema migrations at start-up, one instance at a time (an advisory lock is held around the run).
 - The service refuses to start if the stored offering definition differs from its configuration.
 - Without `DATABASE_URL` it runs fully in memory.
 
@@ -148,7 +148,7 @@ No Spring, no ORM and no UI, by design. Owner action O3 records the option of a 
 │   └── cli/            A runnable demo of the whole flow
 ├── src/main/resources/
 │   ├── openapi/openapi.yaml   The HTTP contract
-│   └── db/schema.sql          The PostgreSQL schema
+│   └── db/migration/          Flyway scripts for the PostgreSQL schema
 ├── src/test/java/...          Shared behavioural suite, both store tests, HTTP and contract tests, security tests
 ├── docs/                      Problem, design, architecture, security, tests, submission, AI use log, archive/ (superseded planning docs)
 ├── .claude/                   The AI workflow used to build this (skills and agents)
@@ -429,7 +429,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 - Promotion scans the waitlist linearly. One lock or row lock per offering serializes its operations: correct, but a hot offering is a single queue.
 - Learner ids may contain inner control characters (for example a newline). Logs are sanitized (control characters and quotes escaped); whether ids should reject them is owner decision O6.
 - A malformed URL escape such as `%zz` gets a plain-HTML 400 from the JDK server itself, before application code runs (an accepted exception; see security-design 5.5).
-- The schema is one idempotent create script; versioned migrations (Flyway) come with H2-04.
+- Migrations run at start-up with the application's database user, which therefore needs DDL rights. `updated_at` has a default only: nothing advances it on update.
 
 ---
 

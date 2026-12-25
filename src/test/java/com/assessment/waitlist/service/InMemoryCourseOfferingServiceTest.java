@@ -9,12 +9,16 @@ import com.assessment.waitlist.api.CourseOfferingService;
 import com.assessment.waitlist.api.LearnerRegistry;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.DropStatus;
+import com.assessment.waitlist.model.EnrollResult;
+import com.assessment.waitlist.model.EnrollStatus;
 import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -32,6 +36,19 @@ class InMemoryCourseOfferingServiceTest extends CourseOfferingServiceTest {
     @Override
     protected CourseOfferingService createService(int capacity) {
         return new InMemoryCourseOfferingService(new OfferingConfig("CS201", capacity, Set.of(PREREQ)), directory);
+    }
+
+    @Test
+    void getSummaryReleasesTheLockForOtherThreads() throws Exception {
+        eligible("s1");
+        CourseOfferingService svc = createService(1);
+        svc.getSummary();
+        // Another thread: the lock is reentrant, so this thread could not tell that it is still held.
+        FutureTask<EnrollResult> enroll = new FutureTask<>(() -> svc.enroll("s1"));
+        Thread other = new Thread(enroll);
+        other.setDaemon(true); // a leaked lock is not interruptible and must not keep the JVM alive
+        other.start();
+        assertEquals(EnrollStatus.ENROLLED, enroll.get(5, TimeUnit.SECONDS).status());
     }
 
     @Test

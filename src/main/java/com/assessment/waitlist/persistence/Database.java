@@ -2,17 +2,16 @@ package com.assessment.waitlist.persistence;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
-import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
 
 /** Connection pool creation and idempotent schema migration. Credentials are never logged. */
 public final class Database {
     private static final long MIGRATION_LOCK_KEY = 727001L;
+    private static final System.Logger LOG = System.getLogger(Database.class.getName());
 
     private Database() {}
 
@@ -27,28 +26,40 @@ public final class Database {
         return new HikariDataSource(cfg);
     }
 
-    /** Applies schema.sql under an advisory lock so concurrently starting instances do not race on DDL. */
-    public static void migrate(DataSource ds) {
-        String sql;
-        try (InputStream in = Database.class.getResourceAsStream("/db/schema.sql")) {
-            if (in == null) {
-                throw new IllegalStateException("db/schema.sql is not packaged");
-            }
-            sql = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new IllegalStateException("Cannot read schema.sql", e);
-        }
-        try (Connection c = ds.getConnection()) {
-            c.setAutoCommit(false);
-            try (Statement st = c.createStatement()) {
-                st.execute("SELECT pg_advisory_xact_lock(" + MIGRATION_LOCK_KEY + ")");
-                st.execute(sql);
-                c.commit();
-            } catch (SQLException e) {
-                c.rollback();
-                throw e;
-            }
-        } catch (SQLException e) {
+    /**
+     * Applies the versioned scripts in db/migration with Flyway, one instance at a time. Each script runs in a
+     * transaction, so a failure leaves no half step.
+     *
+     * <p>Flyway's own lock is not enough with {@code baselineOnMigrate}: an instance can see the history table that
+     * another has just created, still empty, and fail to baseline it. So an advisory lock is held around the whole
+     * run, on the same key the pre-Flyway service used, which also orders it against an older instance still starting.
+     *
+     * <p>A database created before Flyway (non-empty, no history table) is baselined at version 0, so V1 still runs
+     * against it. V1 only creates what is missing, which keeps existing rows and also covers a schema that holds
+     * unrelated objects but not the service's tables.
+     *
+     * <p>The lock and Flyway use connections of their own, opened from the pool's URL and credentials, so that
+     * DB_POOL_SIZE=1, or several callers sharing one pool, cannot starve a migration. The lock is a session lock: the
+     * URL must reach PostgreSQL directly or through a session-mode pooler. The lock connection is opened first, with
+     * the driver, because Flyway's own connection error quotes the JDBC URL.
+     */
+    public static void migrate(HikariDataSource pool) {
+        String url = pool.getJdbcUrl();
+        // Closing the connection releases the session lock, also when the migration fails.
+        try (Connection lock = DriverManager.getConnection(url, pool.getUsername(), pool.getPassword());
+                Statement st = lock.createStatement()) {
+            st.execute("SELECT pg_advisory_lock(" + MIGRATION_LOCK_KEY + ")");
+            int applied = Flyway.configure()
+                    .dataSource(url, pool.getUsername(), pool.getPassword())
+                    .locations("classpath:db/migration")
+                    .failOnMissingLocations(true)
+                    .baselineOnMigrate(true)
+                    .baselineVersion("0")
+                    .load()
+                    .migrate()
+                    .migrationsExecuted;
+            LOG.log(System.Logger.Level.INFO, "Schema migrations applied: {0}", String.valueOf(applied));
+        } catch (SQLException | RuntimeException e) {
             throw new OfferingStoreException("Schema migration failed", e);
         }
     }
