@@ -45,6 +45,14 @@ public abstract class CourseOfferingServiceTest {
 
     protected abstract CourseOfferingService createService(int capacity);
 
+    /**
+     * A fresh offering "CS201" with these prerequisites instead of {@link #PREREQ}. The two store suites override
+     * it; a subclass that only borrows the assertions does not need to.
+     */
+    protected CourseOfferingService createService(int capacity, Set<String> prerequisites) {
+        throw new UnsupportedOperationException("override createService(int, Set) to run this test");
+    }
+
     @BeforeEach
     void setUp() {
         directory = createRegistry();
@@ -205,6 +213,41 @@ public abstract class CourseOfferingServiceTest {
     }
 
     @Test
+    void anOfferingWithoutPrerequisitesAdmitsEveryKnownLearner() {
+        CourseOfferingService svc = createService(1, Set.of());
+        directory.registerLearner("n1", Set.of());
+        directory.registerLearner("n2", Set.of());
+
+        assertEquals(EnrollStatus.ENROLLED, svc.enroll("n1").status());
+        EnrollResult full = svc.enroll("n2");
+        assertEquals(EnrollStatus.WAITLISTED, full.status());
+        assertEquals(Optional.of(1), full.waitlistPosition());
+        assertEquals(EnrollStatus.LEARNER_NOT_FOUND, svc.enroll("ghost").status());
+        assertInvariants(svc.getSnapshot());
+    }
+
+    @Test
+    void everyPrerequisiteIsRequiredNotJustOne() {
+        CourseOfferingService svc = createService(2, Set.of(PREREQ, "MATH101"));
+        directory.registerLearner("none", Set.of());
+        directory.registerLearner("half", Set.of(PREREQ));
+        directory.registerLearner("both", Set.of(PREREQ, "MATH101", "ART100"));
+
+        EnrollResult none = svc.enroll("none");
+        assertEquals(EnrollStatus.PREREQUISITE_NOT_MET, none.status());
+        assertEquals(Set.of(PREREQ, "MATH101"), none.missingPrerequisites());
+        EnrollResult half = svc.enroll("half");
+        assertEquals(EnrollStatus.PREREQUISITE_NOT_MET, half.status());
+        assertEquals(Set.of("MATH101"), half.missingPrerequisites());
+        assertEquals(EnrollStatus.ENROLLED, svc.enroll("both").status());
+
+        OfferingSnapshot s = svc.getSnapshot();
+        assertEquals(List.of("both"), s.enrolledIds());
+        assertTrue(s.waitlistIds().isEmpty());
+        assertInvariants(s);
+    }
+
+    @Test
     void unknownLearnerIsRejected() {
         assertEquals(EnrollStatus.LEARNER_NOT_FOUND, service.enroll("ghost").status());
         assertTrue(service.getSnapshot().enrolledIds().isEmpty());
@@ -249,6 +292,51 @@ public abstract class CourseOfferingServiceTest {
         OfferingSnapshot s = service.getSnapshot();
         assertEquals(List.of("l1", "l2"), s.waitlistIds());
         assertEquals(1, s.availableSeats());
+    }
+
+    @Test
+    void aNewEligibleLearnerTakesASeatLeftOpenBehindASkippedLearner() {
+        eligible("s1", "s2", "w1", "n1");
+        for (String id : List.of("s1", "s2", "w1")) {
+            service.enroll(id);
+        }
+        directory.updateCompletedCourses("w1", Set.of());
+        assertTrue(service.drop("s1").promotedLearnerId().isEmpty()); // w1 skipped, seat stays open
+
+        assertEquals(EnrollStatus.ENROLLED, service.enroll("n1").status()); // not queued behind w1
+        OfferingSnapshot s = service.getSnapshot();
+        assertEquals(List.of("s2", "n1"), s.enrolledIds());
+        assertEquals(List.of("w1"), s.waitlistIds());
+        assertInvariants(s);
+    }
+
+    /**
+     * Passive re-qualification (design-spec section 8): a skipped learner who regains the prerequisite while a seat
+     * is open keeps its place and gets ALREADY_WAITLISTED on enroll; the next drop promotes it.
+     */
+    @Test
+    void aSkippedLearnerWhoRegainsThePrerequisiteStaysWaitlistedUntilTheNextDrop() {
+        eligible("s1", "s2", "w1");
+        for (String id : List.of("s1", "s2", "w1")) {
+            service.enroll(id);
+        }
+        directory.updateCompletedCourses("w1", Set.of());
+        assertEquals(List.of("w1"), service.drop("s1").skippedLearnerIds());
+        directory.updateCompletedCourses("w1", Set.of(PREREQ));
+
+        EnrollResult again = service.enroll("w1");
+        assertEquals(EnrollStatus.ALREADY_WAITLISTED, again.status());
+        assertEquals(Optional.of(1), again.waitlistPosition());
+        OfferingSnapshot open = service.getSnapshot();
+        assertEquals(List.of("s2"), open.enrolledIds());
+        assertEquals(List.of("w1"), open.waitlistIds());
+        assertEquals(1, open.availableSeats());
+
+        assertEquals(Optional.of("w1"), service.drop("s2").promotedLearnerId());
+        OfferingSnapshot s = service.getSnapshot();
+        assertEquals(List.of("w1"), s.enrolledIds());
+        assertTrue(s.waitlistIds().isEmpty());
+        assertInvariants(s);
     }
 
     @Test
@@ -482,6 +570,58 @@ public abstract class CourseOfferingServiceTest {
         assertEquals(5, s.enrolledIds().size());
         assertEquals(15, s.waitlistIds().size());
         assertInvariants(s);
+    }
+
+    @Test
+    void concurrentEnrollsOfOneLearnerRecordItOnce() throws Exception {
+        CourseOfferingService svc = newService(1);
+        eligible("dup", "s1", "w1");
+        assertEquals(List.of(EnrollStatus.ENROLLED), distinctOutcomes(svc, "dup", 10, EnrollStatus.ALREADY_ENROLLED));
+
+        svc.drop("dup");
+        svc.enroll("s1"); // now full
+        assertEquals(List.of(EnrollStatus.WAITLISTED), distinctOutcomes(svc, "w1", 10, EnrollStatus.ALREADY_WAITLISTED));
+        OfferingSnapshot s = svc.getSnapshot();
+        assertEquals(List.of("s1"), s.enrolledIds());
+        assertEquals(List.of("w1"), s.waitlistIds());
+        assertInvariants(s);
+    }
+
+    /**
+     * Runs {@code threads} simultaneous enrolls of one learner. Asserts every outcome but one is {@code repeat} and
+     * returns the other outcomes.
+     */
+    private static List<EnrollStatus> distinctOutcomes(CourseOfferingService svc, String id, int threads,
+            EnrollStatus repeat) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            CountDownLatch ready = new CountDownLatch(threads);
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<EnrollResult>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return svc.enroll(id);
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            List<EnrollStatus> others = new ArrayList<>();
+            int repeats = 0;
+            for (Future<EnrollResult> f : futures) {
+                EnrollStatus st = f.get(10, TimeUnit.SECONDS).status();
+                if (st == repeat) {
+                    repeats++;
+                } else {
+                    others.add(st);
+                }
+            }
+            assertEquals(threads - 1, repeats);
+            return others;
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test

@@ -35,7 +35,12 @@ class InMemoryCourseOfferingServiceTest extends CourseOfferingServiceTest {
 
     @Override
     protected CourseOfferingService createService(int capacity) {
-        return new InMemoryCourseOfferingService(new OfferingConfig("CS201", capacity, Set.of(PREREQ)), directory);
+        return createService(capacity, Set.of(PREREQ));
+    }
+
+    @Override
+    protected CourseOfferingService createService(int capacity, Set<String> prerequisites) {
+        return new InMemoryCourseOfferingService(new OfferingConfig("CS201", capacity, prerequisites), directory);
     }
 
     @Test

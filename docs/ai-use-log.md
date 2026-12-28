@@ -8,7 +8,7 @@
 - **Verification:** Initially PENDING (no JDK on the host). Superseded by Entry 2 (tests run in Docker). The Red step of TDD was never demonstrated (tests and implementation were written together).
 
 ## Review checklist status (java-quality)
-Not yet performed; to run after tests are green: `/code-review high`, `/simplify`, mutation checks (remove lock, break FIFO).
+Superseded. The checks listed here at the start were done later: a mutation check that removes `FOR UPDATE` (Entry 15), PIT mutation testing (Entry 30 and later), the S1-08 security review, a review of `v0.3.0..master` before release 0.4.0, and the external review fixes in Entry 44.
 
 ## Entry 2: HTTP/OpenAPI, PostgreSQL layer, Docker, containerized verification
 - **Prompt (summary):** Expose the service as an API with an OpenAPI contract; use PostgreSQL as the persistence layer; make it a runnable Docker container; write a detailed architecture document.
@@ -333,3 +333,12 @@ Not yet performed; to run after tests are green: `/code-review high`, `/simplify
   - #61: `Tests run: 690, Failures: 0, Errors: 0, Skipped: 0`, `BUILD SUCCESS`; PIT 394 of 426 killed (gate 75%).
   - #60: `Tests run: 683`, 0 failures, `BUILD SUCCESS`; Trivy 0.70.0, 0 fixable CRITICAL or HIGH findings; e2e passed.
 - **Verification (executed for this documentation sync):** `docker compose --profile test run --rm tests` on `master` after PR #57 (`5ee1791`): `Tests run: 708, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`; `testdb` stopped and removed. No image build or end-to-end run (documentation only).
+
+## Entry 44: External review of the submission (2026-12-28)
+- **Prompt (summary):** The owner pasted three external reviews of the repository and asked Claude to check each claim against the code, then to fix every confirmed issue and open one PR.
+- **AI response summary:** Claude checked each claim on `master` (`25af32d`) and sorted the claims into confirmed and not confirmed.
+  - Confirmed: stale test counts (708 and 723 in one README section); security described as "being implemented"; a public allow-list without `/v1/health/ready` in architecture section 20; "coverage is reported, not gated"; "S1-01 to S1-07", "T-01 to T-07" and "eleven ArchUnit rules"; the old `Idempotency-Key` check order in architecture 10.2 (the code was already correct: permission 403 before key 400); ER and UML diagrams without the audit columns and the newer interface methods; an open "Review checklist status" heading in this log; submission.md calling identity "designed, planned"; `updated_at` that no UPDATE statement sets; no test for some edge cases; four secrets to make up before the tests can run.
+  - Not confirmed: "promotion skips ids stored before O6" (promotion reads learners through its own SQL join, not through the guarded directory lookup, and `PostgresCourseOfferingServiceTest` proves the promotion); "use `addLast`/`synchronized`" (neither is in `src/main`); "remove security, PostgreSQL and deployment from the submission" (rejected: this goes against the owner's decision in submission.md section 4).
+- **Decision:** Edited. Claude did the fixes directly on `task/review-fixes`; no implementer agent. V2 is unchanged because Flyway checksums applied migrations: the three UPDATE statements set `updated_at = now()` instead. The new test hook `createService(int, Set)` has a default that throws, so the two classes that only borrow the shared assertions do not change.
+- **Files:** `PostgresCourseOfferingService`, `PostgresLearnerDirectory`, `CourseOfferingServiceTest` (5 shared tests), `InMemoryCourseOfferingServiceTest`, `PostgresCourseOfferingServiceTest` (1 test), `scripts/test.sh` (new), `README.md`, `docs/architecture.md`, `docs/design-spec.md`, `docs/submission.md`, `docs/test-strategy.md`, `docs/production-architecture.md`, `docs/implementation/README.md` section 8, this log.
+- **Verification (executed):** `bash scripts/test.sh` on the branch: `Tests run: 734, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.` (line 93.4%, branch 92.8%), `BUILD SUCCESS`; the script removed its `testdb` afterwards.

@@ -24,7 +24,7 @@ public final class PostgresLearnerDirectory implements LearnerRegistry {
     public Learner registerLearner(String learnerId, Set<String> completedCourses) {
         Learner learner = new Learner(learnerId, completedCourses); // validates before touching the database
         String sql = "INSERT INTO learners (learner_id, completed_courses) VALUES (?, ?) "
-                + "ON CONFLICT (learner_id) DO UPDATE SET completed_courses = EXCLUDED.completed_courses";
+                + "ON CONFLICT (learner_id) DO UPDATE SET completed_courses = EXCLUDED.completed_courses, updated_at = now()";
         try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, learner.learnerId());
             ps.setArray(2, toArray(c, learner.completedCourses()));
@@ -38,7 +38,7 @@ public final class PostgresLearnerDirectory implements LearnerRegistry {
     @Override
     public Learner updateCompletedCourses(String learnerId, Set<String> completedCourses) {
         Learner learner = new Learner(learnerId, completedCourses);
-        String sql = "UPDATE learners SET completed_courses = ? WHERE learner_id = ?";
+        String sql = "UPDATE learners SET completed_courses = ?, updated_at = now() WHERE learner_id = ?";
         try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setArray(1, toArray(c, learner.completedCourses()));
             ps.setString(2, learner.learnerId());

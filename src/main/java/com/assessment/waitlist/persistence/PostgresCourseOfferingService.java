@@ -263,7 +263,8 @@ public final class PostgresCourseOfferingService implements IdempotentOfferingSe
             }
         }
         if (promoted != null) {
-            update(c, "UPDATE registrations SET state = 'ENROLLED', enrolled_seq = nextval('registration_seq') "
+            update(c, "UPDATE registrations SET state = 'ENROLLED', enrolled_seq = nextval('registration_seq'), "
+                    + "updated_at = now() "
                     + "WHERE offering_id = ? AND learner_id = ?", config.offeringId(), promoted);
         }
         String reason = promoted != null
