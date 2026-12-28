@@ -12,7 +12,7 @@
 
 > **A seat is either taken, waiting, or free, never two of those at once.** This service runs enrollment for one course offering: it enforces capacity and prerequisites, keeps a fair first-come waitlist, and promotes the earliest eligible learner the moment a seat opens, safely under concurrent requests.
 
-Status (2026-12-25): the **domain core, HTTP API, PostgreSQL store, Docker packaging, bearer-token authentication and role-based authorization, structured logs with request ids, OTLP telemetry (logs, metrics, traces), a paginated waitlist and an end-to-end suite on the built image are complete and verified**: 708 tests, 0 failures, 0 skipped, in Docker (line coverage 93.5%, branch 92.5%, `master` after PR #57), plus an end-to-end suite of 13 tests across a restart. The coverage gate (T-08), performance figures (T-09), Flyway migrations (H2-04) learner self-status (S1-10), idempotency keys (H2-07), database least privilege (H2-08) and the stricter learner id rule (O6) were added after the `submission-v1` tag; see [Roadmap and known issues](#roadmap-and-known-issues). [What is done and what is next](docs/implementation/README.md#7-progress) is written down, not hidden.
+Status (2026-12-28): the **domain core, HTTP API, PostgreSQL store, Docker packaging, bearer-token authentication and role-based authorization, structured logs with request ids, OTLP telemetry (logs, metrics, traces), a paginated waitlist and an end-to-end suite on the built image are complete and verified**: 734 tests, 0 failures, 0 skipped, in Docker (line coverage 93.4%, branch 92.8%, `master` after the external review fixes (2026-12-28)), plus an end-to-end suite of 13 tests across a restart. The coverage gate (T-08), performance figures (T-09), Flyway migrations (H2-04) learner self-status (S1-10), idempotency keys (H2-07), database least privilege (H2-08) and the stricter learner id rule (O6) were added after the `submission-v1` tag; see [Roadmap and known issues](#roadmap-and-known-issues). [What is done and what is next](docs/implementation/README.md#7-progress) is written down, not hidden.
 
 > **For assessors.** This repository answers the Course Waitlist assessment (brief in [docs/01-problem-statement.md](docs/01-problem-statement.md)). The scoped feature, the in-memory core and its tests meet every acceptance criterion on their own. PostgreSQL, Docker and the bearer-token identity layer go beyond the brief's boundaries. They are declared, with reasons, in [submission.md section 4](docs/submission.md#4-scope-boundaries-where-this-build-goes-beyond-the-brief). Suggested reading order:
 > 1. [design-spec.md](docs/design-spec.md)
@@ -22,7 +22,7 @@ Status (2026-12-25): the **domain core, HTTP API, PostgreSQL store, Docker packa
 > 5. [submission.md](docs/submission.md): acceptance criteria traced to tests, scope departures, and what is **not** built (section 7)
 > 6. Everything else.
 >
-> To run the tests (Docker only, no local JDK): copy `.env.example` to `.env`, set `POSTGRES_PASSWORD`, `DB_APP_PASSWORD`, `DB_MIGRATOR_PASSWORD` and `AUTH_HMAC_SECRET` to your own values, then `docker compose --profile test run --rm tests` (723 tests expected). To run the API: `docker compose up -d --build`; the token and `curl` steps are in the quick start below.
+> To run the tests (Docker only, no local JDK, no `.env` needed): `bash scripts/test.sh` (734 tests expected). The script gives the throwaway test database random passwords for that run only. To run the API: copy `.env.example` to `.env` and set `POSTGRES_PASSWORD`, `DB_APP_PASSWORD`, `DB_MIGRATOR_PASSWORD` and `AUTH_HMAC_SECRET` to your own values, then `docker compose up -d --build`; the token and `curl` steps are in the quick start below.
 
 ---
 
@@ -105,7 +105,7 @@ Reasons and alternatives are in [design-spec.md](docs/design-spec.md).
 - The service refuses to start if the stored offering definition differs from its configuration.
 - Without `DATABASE_URL` it runs fully in memory.
 
-**Security** (designed; being implemented in milestone S1)
+**Security** (milestone S1, implemented)
 - OAuth2 bearer JWTs: JWKS (RS256 or ES256, https only) in production, HS256 dev tokens locally.
 - Roles LEARNER, REGISTRAR and ADMIN, mapped to four permissions. A learner may act only on their own id (`sub`).
 - Errors use RFC 9457 `application/problem+json`. Default deny, and log lines are sanitized against injection.
@@ -143,7 +143,7 @@ No Spring, no ORM and no UI, by design. Owner action O3 records the option of a 
 │   ├── model/          Records and enums: OfferingConfig, Learner, EnrollResult, DropResult, OfferingSnapshot
 │   ├── service/        In-memory store (the reference implementation)
 │   ├── persistence/    PostgreSQL store, connection pool, migration
-│   ├── security/       Roles, permissions, principal, access policy (milestone S1)
+│   ├── security/       Token verification, roles, permissions, access policy, SecuredWaitlistService
 │   ├── http/           HTTP server, status mapping, JSON, application entry point
 │   └── cli/            A runnable demo of the whole flow
 ├── src/main/resources/
@@ -365,7 +365,11 @@ When someone was promoted, `promotedLearnerId` names them, and `skippedLearnerId
 There is no need for a local JDK: tests run in containers against a throwaway PostgreSQL that is separate from the app's database.
 
 ```bash
-# Everything: unit, shared behavioural suite on both stores, PostgreSQL, HTTP and contract tests, coverage report
+# Everything: unit, shared behavioural suite on both stores, PostgreSQL, HTTP and contract tests, coverage gate.
+# No .env needed: the script gives the throwaway test database random passwords for this run only.
+bash scripts/test.sh
+
+# The same with the values from your own .env
 docker compose --profile test run --rm tests
 docker compose --profile test stop testdb
 
@@ -376,25 +380,25 @@ bash scripts/e2e.sh
 mvn verify
 ```
 
-What to expect, from the last run on 2026-12-25, `master` after PR #57 (708 tests):
+What to expect, from the last run, `master` after the external review fixes (2026-12-28) (734 tests):
 
 | Group | Tests |
 |---|---|
-| Shared domain suite on the in-memory store (40: 20 original, 14 paging and summary, 4 self-status, 2 learner id rule) plus 3 in-memory-specific tests | 43 |
-| Shared domain suite on PostgreSQL (the same 40) plus 1 PostgreSQL-specific test | 41 |
+| Shared domain suite on the in-memory store (45: 20 original, 14 paging and summary, 4 self-status, 2 learner id rule, 5 edge cases from the 2026-12-28 review) plus 3 in-memory-specific tests | 48 |
+| Shared domain suite on PostgreSQL (the same 45) plus 2 PostgreSQL-specific tests | 47 |
 | Model-based properties (5 properties on each store: in-memory 1,000 tries, PostgreSQL 100) | 10 |
-| Idempotency keys (`InMemoryIdempotentOfferingServiceTest` 12, `PostgresIdempotentOfferingServiceTest` 13, `IdempotencyHttpTest` 9) | 34 |
+| Idempotency keys (`InMemoryIdempotentOfferingServiceTest` 15, `PostgresIdempotentOfferingServiceTest` 13, `IdempotencyHttpTest` 9, `SecuredWaitlistServiceIdempotencyTest` 7, `IdempotencyContextTest` 2) | 46 |
 | PostgreSQL integration (`PostgresPersistenceTest` 14, `PostgresRollbackFailureTest` 3, which fakes JDBC) and readiness (`PostgresReadinessTest` 6, `ReadinessHttpTest` 7, `ReadinessPostgresHttpTest` 2) | 32 |
-| Database least privilege (`PostgresLeastPrivilegeTest`) | 6 |
+| Database least privilege (`PostgresLeastPrivilegeTest`) | 8 |
 | HTTP integration with real tokens (`WaitlistHttpApiTest` 52, `RequestIdAccessLogHttpTest` 13, `TelemetryHttpTest` 9, `PagingParametersTest` 33), every exchange contract-validated | 107 |
 | Contract (`ContractCoverageTest`) | 9 |
-| Logging (`JsonLogFormatterTest` 13, `JsonLoggingTest` 4, `RequestContextTest` 4, `RequestIdsTest` 4, `JsonLogFormatterTraceTest` 3) and promotion logging (`InMemoryPromotionLogTest` 3) | 31 |
+| Logging (`JsonLogFormatterTest` 13, `JsonLoggingTest` 4, `RequestContextTest` 4, `RequestIdsTest` 4, `JsonLogFormatterTraceTest` 3) and promotion logging (`InMemoryPromotionLogTest` 4) | 32 |
 | Observability (`TelemetryTest` 15, `SecuredWaitlistServiceTracingTest` 7) | 22 |
 | Architecture (`ArchitectureTest`, 14 ArchUnit tests) | 14 |
 | HTTP unit (`HttpStatusMapperTest` 12, `JsonTest` 20, `PathDecodeTest` 7, `AppConfigTest` 23) | 62 |
-| Model records and demo CLI | 28 |
+| Model records (27) and demo CLI (1) | 28 |
 | Security (`JwtTokenVerifierTest` 152, `DevTokenCliTest` 45, `SecuredWaitlistServiceTest` 34, `LogSanitizerTest` 13, `RoleTest` 11, `AccessPolicyTest` 10, `JwtTokenVerifierJwksFactoryTest` 4) | 269 |
-| **Total** | **708** |
+| **Total** | **734** |
 
 The coverage report is at `target/site/jacoco/index.html`: 93.5% of lines (1,666 of 1,782) and 92.5% of branches (839 of 907). `mvn verify` fails below 85% of lines or 75% of branches, or below 90% of branches in `service`, `security` and `model` (T-08). PIT mutation testing is an on-demand `mutation` profile, also run by the opt-in `mutation` job in CI.
 
@@ -458,7 +462,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 - The in-memory store's `Idempotency-Key` cap (`IDEMPOTENCY_MAX_ENTRIES`, default 10000) is global, so one subject can evict other callers' stored responses. That store is single-instance and for development only. PostgreSQL has no in-app cap; a per-subject rate limit at the gateway is required before production (owner decision O5).
 - Learner ids reject control characters and whitespace padding, but accept zero-width and look-alike characters (for example U+200B), so two ids can look identical.
 - A malformed URL escape such as `%zz` gets a plain-HTML 400 from the JDK server itself, before application code runs (an accepted exception; see security-design 5.5).
-- Migrations run at start-up inside the API process, so the API's environment holds the migrator password as well as the app password: database least privilege limits a leaked app credential or an injection through the pool, not a compromised API container. `updated_at` has a default only: nothing advances it on update.
+- Migrations run at start-up inside the API process, so the API's environment holds the migrator password as well as the app password: database least privilege limits a leaked app credential or an injection through the pool, not a compromised API container.
 
 ---
 

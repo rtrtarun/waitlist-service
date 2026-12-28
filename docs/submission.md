@@ -12,8 +12,8 @@ Status key: **Done** (verified), **Planned** (designed, task ID given), **Gap** 
 | 3 | Drop opens a seat and promotes the earliest eligible learner | Done | `dropPromotesEarliestWaitlistedLearner`, `dropWithEmptyWaitlistOpensSeat` |
 | 4 | Ineligible learner not enrolled or promoted; skip/retain policy consistent | Done | Policy stated in design-spec section 2 (reject on enroll; skip-and-retain at promotion); `ineligibleLearnerAtFrontIsSkippedButRetainedThenPromotedLater`, `whenEveryWaitlistedLearnerIsIneligibleNobodyIsPromoted`, `removedLearnerOnWaitlistIsSkipped` |
 | 5 | Invalid requests and duplicate drops: clear results, no corruption | Done | `invalidIdsReturnInvalidRequestAndLeaveStateUnchanged`, `unknownAndRepeatedDropsReturnNotEnrolled`; snapshot equality before/after |
-| 6 | Tests for capacity, full, duplicates, FIFO, prerequisite failure, invalid/repeated drops; concurrency test | Done | Shared suite of 20 tests run against both stores, plus start-latch concurrency tests (20 threads for 5 seats; mixed enroll/drop), five jqwik properties per store, a PostgreSQL integration suite and 14 architecture tests; 708 tests green in Docker, 0 failures, 0 skipped (2026-12-25, `master` after PR #57), plus an end-to-end suite on the built image |
-| 7 | AI used; prompts, responses, accept/edit/reject, verification recorded | Done | `docs/ai-use-log.md` (Entries 1 to 43): each entry records the prompt as a summary, the response, accept/edit/reject and the verification. SUB-02 was closed by owner decision (2026-12-13): the prompts are summaries, not verbatim text |
+| 6 | Tests for capacity, full, duplicates, FIFO, prerequisite failure, invalid/repeated drops; concurrency test | Done | Shared suite of 20 tests run against both stores, plus start-latch concurrency tests (20 threads for 5 seats; mixed enroll/drop), five jqwik properties per store, a PostgreSQL integration suite and 14 architecture tests; 734 tests green in Docker, 0 failures, 0 skipped (`master` after the external review fixes (2026-12-28)), plus an end-to-end suite on the built image |
+| 7 | AI used; prompts, responses, accept/edit/reject, verification recorded | Done | `docs/ai-use-log.md` (Entries 1 to 44): each entry records the prompt as a summary, the response, accept/edit/reject and the verification. SUB-02 was closed by owner decision (2026-12-13): the prompts are summaries, not verbatim text |
 
 ## 2. Deliverables
 | Deliverable (PDF) | Status | Where |
@@ -45,7 +45,7 @@ The brief says: implement only one offering's slice; no frontend, catalog, payme
 | No configurable policy engine | Kept; policy is fixed in code | Within scope |
 | No new database | PostgreSQL store added behind the same interface | **Beyond scope (owner decision)** |
 | No deployment | Dockerfile and Compose stack | **Beyond scope (owner decision)** |
-| No identity integrations | Bearer JWT authentication with RBAC designed (S1) | **Beyond scope (owner decision), planned** |
+| No identity integrations | Bearer JWT authentication with RBAC (S1, implemented); development tokens only, no identity provider connected | **Beyond scope (owner decision)** |
 
 How the submission keeps the brief's intent visible to a reviewer:
 1. **The core stands alone.** The domain service, the in-memory store and the shared test suite meet every acceptance criterion with no database, HTTP or identity provider. `docs/design-spec.md` specifies only that core.

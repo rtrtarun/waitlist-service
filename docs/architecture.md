@@ -1,6 +1,6 @@
 # Architecture Document: Course Offering Waitlist Service
 
-Status: implemented and verified. Core, HTTP, PostgreSQL with Flyway migrations (H2-04), Docker and the authentication and authorization layer (S1-01 to S1-10) are built, with H2-01 to H2-08, the O6 learner id rule and test layers T-01 to T-09; 708 automated tests pass in Docker (`Failures: 0, Errors: 0, Skipped: 0`, including the PostgreSQL suites), measured on 2026-12-25, `master` after PR #57.
+Status: implemented and verified. Core, HTTP, PostgreSQL with Flyway migrations (H2-04), Docker and the authentication and authorization layer (S1-01 to S1-10) are built, with H2-01 to H2-08, the O6 learner id rule and test layers T-01 to T-09; 734 automated tests pass in Docker (`Failures: 0, Errors: 0, Skipped: 0`, including the PostgreSQL suites), `master` after the external review fixes (2026-12-28).
 
 ## Table of Contents
 1. [Purpose and Scope](#1-purpose-and-scope)
@@ -32,7 +32,7 @@ Status: implemented and verified. Core, HTTP, PostgreSQL with Flyway migrations 
 ## 1. Purpose and Scope
 This document is the single architectural reference for the course waitlist service: what it does, how it is built, how its parts fit together, and what is deliberately left out. It covers one course offering's enrollment, drop and FIFO waitlist promotion, exposed as an HTTP API backed by PostgreSQL (or an in-memory store), and packaged as a Docker image.
 
-Out of scope: course catalog, multiple offerings or terms, payments, token issuing or login (an identity provider does that; `DevTokenCli` mints development tokens only), frontend, notifications, configurable policy engines. Authentication (bearer JWT) and authorization (RBAC + ownership) are in scope and implemented as designed in [security-design.md](security-design.md) (tasks S1-01 to S1-07; the S1-08 review fixes and S1-10 self-status are tracked in [implementation/README.md](implementation/README.md)).
+Out of scope: course catalog, multiple offerings or terms, payments, token issuing or login (an identity provider does that; `DevTokenCli` mints development tokens only), frontend, notifications, configurable policy engines. Authentication (bearer JWT) and authorization (RBAC + ownership) are in scope and implemented as designed in [security-design.md](security-design.md) (tasks S1-01 to S1-10, all done; see [implementation/README.md](implementation/README.md) section 7).
 
 ## 2. Source Documents and References
 | Document | Role |
@@ -84,7 +84,7 @@ The core is a transport-agnostic Java interface (`CourseOfferingService`) with t
 | F9 | PostgreSQL persistence with cross-node safe concurrency | extension | Done |
 | F10 | Docker image and Compose stack; containerized test run | extension | Done |
 | F11 | Learner registration endpoint (setup/test support) | support | Done (ADMIN only) |
-| F12 | Bearer JWT authentication, RBAC + ownership, RFC 9457 error bodies (security-design.md) | extension | Done (S1-01 to S1-07) |
+| F12 | Bearer JWT authentication, RBAC + ownership, RFC 9457 error bodies (security-design.md) | extension | Done (S1-01 to S1-10) |
 
 ## 6. Feature Architecture
 ```text
@@ -250,7 +250,7 @@ sequenceDiagram
 ```
 The in-memory implementation performs the same steps under its `ReentrantLock`, scanning an `Iterator` and calling `it.remove()` for the promoted learner only.
 
-**Idempotency-Key (H2-07), enroll and drop.** The handler checks the header's syntax and hashes the query string and body; `SecuredWaitlistService` checks the permission, then builds the scope digest from the token subject, operation, learnerId and key. Inside the operation's own transaction, after the offering row lock (in memory: under the same lock), the store deletes up to 100 expired rows, looks up a row younger than 24 hours, and either replays it, refuses it (other request hash: 422) or runs the operation and stores status and body before committing. Two requests with one key, on one instance or two, therefore queue on the lock: one runs, the other replays. A failure rolls both back.
+**Idempotency-Key (H2-07), enroll and drop.** The handler hashes the query string and body and passes every `Idempotency-Key` value it got. `SecuredWaitlistService` checks the permission first (403), then the key syntax (400 if there is not exactly one well-formed key), so a caller without permission never learns whether its key was valid. Then it builds the scope digest from the token subject, operation, learnerId and key. Inside the operation's own transaction, after the offering row lock (in memory: under the same lock), the store deletes up to 100 expired rows, looks up a row younger than 24 hours, and either replays it, refuses it (other request hash: 422) or runs the operation and stores status and body before committing. Two requests with one key, on one instance or two, therefore queue on the lock: one runs, the other replays. A failure rolls both back.
 
 ### 10.3 Startup
 Read environment (`AppConfig.fromEnv`) -> build the token verifier (`JwtTokenVerifier.fromConfig`; fails fast, before any database work, naming the variable and never the value) -> create pool -> `Database.migrate` (Flyway, advisory-locked; migrates as `DB_MIGRATOR_USER` if set, otherwise as `DB_USER`) -> create service (insert/verify offering row) -> wrap it in `SecuredWaitlistService` -> start HTTP server -> register shutdown hook (stop server, close pool). Startup prints the auth mode and issuer (never the secret) and the store in use to standard output.
@@ -287,32 +287,32 @@ Ordering columns: `queue_seq` (assigned on join, never changes: waitlist order) 
 
 ## 12. What Has Been Delivered
 - Domain model, two service implementations, HTTP adapter, PostgreSQL layer, migration, Docker image and Compose stack.
-- Authentication and authorization (S1-01 to S1-07): bearer JWT verification, RBAC + ownership through `AccessPolicy` and `SecuredWaitlistService`, RFC 9457 error bodies, bearer security and roles in `openapi.yaml`, `DevTokenCli`, `AUTH_*` configuration in Compose. The S1-08 review findings are tracked in [implementation/README.md](implementation/README.md) section 3.
-- Test layers T-01 to T-07 (JaCoCo report, unit gaps, contract validation of every HTTP exchange, jqwik property tests on both stores, PostgreSQL integration suite run through Testcontainers when no database URL is given, eleven ArchUnit rules), and the readiness probe `GET /v1/health/ready` (H2-02, public) and the CI, release, CodeQL and Dependabot workflows ([cicd.md](cicd.md)).
+- Authentication and authorization (S1-01 to S1-10): bearer JWT verification, RBAC + ownership through `AccessPolicy` and `SecuredWaitlistService`, RFC 9457 error bodies, bearer security and roles in `openapi.yaml`, `DevTokenCli`, `AUTH_*` configuration in Compose, the S1-08 review fixes and learner self-status (S1-10).
+- Test layers T-01 to T-09 (JaCoCo report and gate, PIT mutation profile, unit gaps, contract validation of every HTTP exchange, jqwik property tests on both stores, PostgreSQL integration suite run through Testcontainers when no database URL is given, 14 ArchUnit tests, performance figures), and the readiness probe `GET /v1/health/ready` (H2-02, public) and the CI, release, CodeQL and Dependabot workflows ([cicd.md](cicd.md)).
 - Idempotency keys on enroll and drop (H2-07), database least privilege with separate migrator and app roles (H2-08), and learner ids that reject control characters and Unicode-space padding (O6).
-- **708 automated tests** (`docker compose --profile test run --rm tests`, which runs `mvn -B verify`; `Tests run: 708, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`, 2026-12-25, `master` after PR #57), plus the end-to-end suite (`bash scripts/e2e.sh`: 11 + 1 + 1 tests):
+- **734 automated tests** (`bash scripts/test.sh`, which runs `docker compose --profile test run --rm tests`, which runs `mvn -B verify`; `Tests run: 734, Failures: 0, Errors: 0, Skipped: 0`, `All coverage checks have been met.`, `BUILD SUCCESS`, `master` after the external review fixes (2026-12-28)), plus the end-to-end suite (`bash scripts/e2e.sh`: 11 + 1 + 1 tests):
 
 | Group | Tests |
 |---|---|
-| Shared domain suite on the in-memory store (40: 20 original, 14 paging and summary, 4 self-status, 2 learner id rule) plus 3 in-memory-specific tests | 43 |
-| Shared domain suite on PostgreSQL (the same 40) plus 1 PostgreSQL-specific test | 41 |
+| Shared domain suite on the in-memory store (45: 20 original, 14 paging and summary, 4 self-status, 2 learner id rule, 5 edge cases from the 2026-12-28 review) plus 3 in-memory-specific tests | 48 |
+| Shared domain suite on PostgreSQL (the same 45) plus 2 PostgreSQL-specific tests | 47 |
 | Model-based properties (5 properties on each store: in-memory 1,000 tries, PostgreSQL 100) | 10 |
-| Idempotency keys (`InMemoryIdempotentOfferingServiceTest` 12, `PostgresIdempotentOfferingServiceTest` 13, `IdempotencyHttpTest` 9) | 34 |
+| Idempotency keys (`InMemoryIdempotentOfferingServiceTest` 15, `PostgresIdempotentOfferingServiceTest` 13, `IdempotencyHttpTest` 9, `SecuredWaitlistServiceIdempotencyTest` 7, `IdempotencyContextTest` 2) | 46 |
 | PostgreSQL integration (`PostgresPersistenceTest` 14, `PostgresRollbackFailureTest` 3, which fakes JDBC) and readiness (`PostgresReadinessTest` 6, `ReadinessHttpTest` 7, `ReadinessPostgresHttpTest` 2) | 32 |
-| Database least privilege (`PostgresLeastPrivilegeTest`) | 6 |
+| Database least privilege (`PostgresLeastPrivilegeTest`) | 8 |
 | HTTP integration with real tokens (`WaitlistHttpApiTest` 52, `RequestIdAccessLogHttpTest` 13, `TelemetryHttpTest` 9, `PagingParametersTest` 33), every exchange contract-validated | 107 |
 | Contract (`ContractCoverageTest`) | 9 |
-| Logging (`JsonLogFormatterTest` 13, `JsonLoggingTest` 4, `RequestContextTest` 4, `RequestIdsTest` 4, `JsonLogFormatterTraceTest` 3) and promotion logging (`InMemoryPromotionLogTest` 3) | 31 |
+| Logging (`JsonLogFormatterTest` 13, `JsonLoggingTest` 4, `RequestContextTest` 4, `RequestIdsTest` 4, `JsonLogFormatterTraceTest` 3) and promotion logging (`InMemoryPromotionLogTest` 4) | 32 |
 | Observability (`TelemetryTest` 15, `SecuredWaitlistServiceTracingTest` 7) | 22 |
 | Architecture (`ArchitectureTest`, 14 ArchUnit tests) | 14 |
 | HTTP unit (`HttpStatusMapperTest` 12, `JsonTest` 20, `PathDecodeTest` 7, `AppConfigTest` 23) | 62 |
-| Model records and demo CLI | 28 |
+| Model records (27) and demo CLI (1) | 28 |
 | Security (`JwtTokenVerifierTest` 152, `DevTokenCliTest` 45, `SecuredWaitlistServiceTest` 34, `LogSanitizerTest` 13, `RoleTest` 11, `AccessPolicyTest` 10, `JwtTokenVerifierJwksFactoryTest` 4) | 269 |
-| **Total** | **708** |
+| **Total** | **734** |
 
-- JaCoCo coverage gate at `verify` (T-08): line 93.5% (1,666 of 1,782), branch 92.5% (839 of 907) in the same run. PIT mutation testing is an on-demand profile (threshold 75); CI runs it only in the opt-in `mutation` job.
+- JaCoCo coverage gate at `verify` (T-08): line 93.4% (1,673 of 1,791), branch 92.8% (845 of 911) in the same run. PIT mutation testing is an on-demand profile (threshold 75); CI runs it only in the opt-in `mutation` job.
 - The earlier figure of 46 tests was the domain, HTTP and PostgreSQL core; the shared domain suite is unchanged and still passes on both stores. The core was also smoke-tested by hand (including state surviving an API container restart); the authenticated smoke sequence is in the root README.
-- Not yet done: `/code-review` and `/simplify` passes beyond the S1-08 security review.
+- Reviews after S1-08: a read-only review of `v0.3.0..master` before release 0.4.0 (no Critical findings; follow-ups merged as the H2-08 follow-up) and an external review of the submission on 2026-12-28 (doc fixes, `updated_at` maintenance and new edge-case tests; [ai-use-log.md](ai-use-log.md) entry 44).
 
 ## 13. Forward Roadmap
 | Priority | Item | Why |
@@ -334,7 +334,8 @@ Ordering columns: `queue_seq` (assigned on join, never changes: waitlist order) 
 | 4 | PostgreSQL implementation behind the same interface; abstract suite reused | Persistence and multi-node-safe concurrency with proven parity |
 | 5 | Docker image, Compose stack, isolated test database | One-command run and test |
 | 6 | Authentication and authorization (S1-01 to S1-07): `Role`, `Permission`, `Principal`, `AccessPolicy`, `JwtTokenVerifier`, `SecuredWaitlistService`, RFC 9457 errors, bearer security in the contract, `DevTokenCli`, `AUTH_*` in Compose | Every route except health and the contract needs a verified token; breaking change for clients that send none |
-| 7 | Test layers and CI (T-01 to T-07, CI): JaCoCo report, unit gaps, contract validation of every HTTP exchange, property tests on both stores, PostgreSQL integration suite, ArchUnit rules; CI, release, CodeQL and Dependabot workflows | The suite grew from 46 to the figure in section 12; coverage is reported, not gated |
+| 7 | Test layers and CI (T-01 to T-07, CI): JaCoCo report, unit gaps, contract validation of every HTTP exchange, property tests on both stores, PostgreSQL integration suite, ArchUnit rules; CI, release, CodeQL and Dependabot workflows | The suite grew from 46 to the figure in section 12; at this stage coverage was reported only (the gate came in stage 8) |
+| 8 | After `submission-v1`: JaCoCo gate and PIT (T-08), performance figures (T-09), Flyway migrations (H2-04), learner self-status (S1-10), idempotency keys (H2-07), database least privilege (H2-08), stricter learner ids (O6) | Coverage is gated at `verify`; release 0.4.0 |
 
 Behavioral difference between implementations: if the learner store fails while evaluating one waitlisted candidate, the in-memory service skips that candidate; the PostgreSQL service aborts the entire drop (rolled back), because a failed statement poisons the transaction. Either way no seat is lost and no partial state is written.
 
@@ -350,15 +351,20 @@ erDiagram
     smallint status
     text body
     timestamptz created_at "replayed for 24 h"
+    timestamptz updated_at
   }
   OFFERINGS {
     text offering_id PK
     int capacity "CHECK >= 1"
     text_array prerequisites
+    timestamptz created_at
+    timestamptz updated_at "rows are never updated"
   }
   LEARNERS {
     text learner_id PK
     text_array completed_courses
+    timestamptz created_at
+    timestamptz updated_at "set on every UPDATE"
   }
   REGISTRATIONS {
     text offering_id PK
@@ -366,6 +372,8 @@ erDiagram
     text state "ENROLLED or WAITLISTED"
     bigint queue_seq "waitlist order"
     bigint enrolled_seq "NOT NULL iff ENROLLED"
+    timestamptz created_at
+    timestamptz updated_at "set on every UPDATE"
   }
 ```
 `registrations.learner_id` deliberately has no foreign key to `learners`: removing a learner while they are waitlisted must not fail or cascade; promotion treats the missing learner as ineligible.
@@ -378,6 +386,18 @@ classDiagram
     +enroll(String) EnrollResult
     +drop(String) DropResult
     +getSnapshot() OfferingSnapshot
+    +getWaitlistPage(long, int) WaitlistPage
+    +getSummary() OfferingSummary
+    +statusOf(String) RegistrationStatus
+  }
+  class IdempotentOfferingService {
+    <<interface>>
+    +enroll(String, IdempotencyContext, Function) IdempotentOutcome
+    +drop(String, IdempotencyContext, Function) IdempotentOutcome
+  }
+  class StoreReadiness {
+    <<interface>>
+    +isReady() boolean
   }
   class LearnerDirectory {
     <<interface>>
@@ -390,8 +410,11 @@ classDiagram
     +removeLearner(String) boolean
   }
   LearnerRegistry --|> LearnerDirectory
-  CourseOfferingService <|.. InMemoryCourseOfferingService
-  CourseOfferingService <|.. PostgresCourseOfferingService
+  CourseOfferingService <|-- IdempotentOfferingService
+  IdempotentOfferingService <|.. InMemoryCourseOfferingService
+  IdempotentOfferingService <|.. PostgresCourseOfferingService
+  StoreReadiness <|.. InMemoryCourseOfferingService
+  StoreReadiness <|.. PostgresCourseOfferingService
   LearnerRegistry <|.. InMemoryLearnerDirectory
   LearnerRegistry <|.. PostgresLearnerDirectory
   InMemoryCourseOfferingService --> LearnerDirectory : live eligibility
@@ -400,8 +423,13 @@ classDiagram
   InMemoryCourseOfferingService --> OfferingConfig
   class SecuredWaitlistService {
     +snapshot(Principal) OfferingSnapshot
+    +waitlistPage(Principal, long, int) WaitlistPage
+    +summary(Principal) OfferingSummary
+    +status(Principal, String) RegistrationStatus
     +enroll(Principal, String) EnrollResult
     +drop(Principal, String) DropResult
+    +enroll(Principal, String, List, String, Function) IdempotentOutcome
+    +drop(Principal, String, List, String, Function) IdempotentOutcome
     +putLearner(Principal, String, Set) Learner
   }
   class TokenVerifier {
@@ -412,6 +440,7 @@ classDiagram
     +permissionsOf(Principal) Set
     +canViewOffering(Principal) boolean
     +canActOnEnrollment(Principal, String) boolean
+    +missingEnrollmentPermission(Principal, String) Permission
     +canManageLearners(Principal) boolean
   }
   TokenVerifier <|.. JwtTokenVerifier
@@ -419,6 +448,7 @@ classDiagram
   WaitlistHttpServer --> SecuredWaitlistService
   SecuredWaitlistService --> AccessPolicy : every call
   SecuredWaitlistService --> CourseOfferingService
+  SecuredWaitlistService ..> IdempotentOfferingService : keyed enroll and drop
   SecuredWaitlistService --> LearnerRegistry
   WaitlistHttpServer ..> HttpStatusMapper
   WaitlistHttpServer ..> Json
@@ -493,7 +523,7 @@ curl localhost:8080/v1/offering                                 -H "Authorizatio
 | Transactions | Commit on any domain outcome; roll back on any exception; no partial state |
 | Validation | IDs checked before any lock or database access; records validate on construction; HTTP path segments percent-decoded (`+` kept literal) |
 | Error handling | Domain failures are statuses in result bodies. Every non-domain error (401, 403, 404, 405, learner-input 400, 500) is RFC 9457 `application/problem+json` with fixed detail text: no reason, stack trace, token or secret in a response. An unexpected exception becomes a 500 and only its class name is logged; request body reads bounded to 8 KB |
-| Security | **Authentication:** OAuth2 bearer JWTs verified locally (Nimbus). HMAC mode (HS256, secret of at least 32 bytes) is for development and tests; JWKS mode (RS256 or ES256, https URL only) is the production mode. Exact `iss`, `aud`, `exp`, `iat` and `sub`; 60 s skew; one `Authorization` header only; tokens over 16 KB rejected unparsed; no "auth off" mode. **Authorization:** `AccessPolicy` is the only grant table; `SecuredWaitlistService` enforces it before every domain call (default deny; public allow-list is exactly `GET /v1/health` and `GET /v1/openapi.yaml`); identity is the token `sub` only. **Logging:** one sanitized decision line per call (subject, operation, target, outcome); never the token, header, secret or claims. **Deployment:** non-root (uid 10001); binds loopback unless `BIND_ADDRESS` is set (the image sets `0.0.0.0` for the container); credentials only via environment, `.env` git-ignored, Compose refuses to start without `POSTGRES_PASSWORD`, `DB_APP_PASSWORD`, `DB_MIGRATOR_PASSWORD` and the `AUTH_*` variables. **Gaps:** plain HTTP (TLS terminates at the ingress, security-design SD10); no rate limiting, token revocation or machine clients; development tokens only until a production identity provider is chosen (O1); zero-width and look-alike characters are accepted in learner ids (O6 rejects control characters only); the JDK server answers a malformed URI such as `%zz` with its own HTML 400 before the application runs (accepted, security-design 5.5) |
+| Security | **Authentication:** OAuth2 bearer JWTs verified locally (Nimbus). HMAC mode (HS256, secret of at least 32 bytes) is for development and tests; JWKS mode (RS256 or ES256, https URL only) is the production mode. Exact `iss`, `aud`, `exp`, `iat` and `sub`; 60 s skew; one `Authorization` header only; tokens over 16 KB rejected unparsed; no "auth off" mode. **Authorization:** `AccessPolicy` is the only grant table; `SecuredWaitlistService` enforces it before every domain call (default deny; public allow-list is exactly `GET /v1/health`, `GET /v1/health/ready` and `GET /v1/openapi.yaml`); identity is the token `sub` only. **Logging:** one sanitized decision line per call (subject, operation, target, outcome); never the token, header, secret or claims. **Deployment:** non-root (uid 10001); binds loopback unless `BIND_ADDRESS` is set (the image sets `0.0.0.0` for the container); credentials only via environment, `.env` git-ignored, Compose refuses to start without `POSTGRES_PASSWORD`, `DB_APP_PASSWORD`, `DB_MIGRATOR_PASSWORD` and the `AUTH_*` variables. **Gaps:** plain HTTP (TLS terminates at the ingress, security-design SD10); no rate limiting, token revocation or machine clients; development tokens only until a production identity provider is chosen (O1); zero-width and look-alike characters are accepted in learner ids (O6 rejects control characters only); the JDK server answers a malformed URI such as `%zz` with its own HTML 400 before the application runs (accepted, security-design 5.5) |
 | Observability | Structured logs (H2-05): one JSON object per line on standard output (`time`, `level`, `logger`, `message`, `requestId`, `subject` when known; exceptions as class name only), written by a lock-based `java.util.logging` handler in the `logging` package, which `System.Logger` and, through `slf4j-jdk14`, HikariCP and the driver all feed. `X-Request-Id`: one inbound header matching `[A-Za-z0-9._-]{1,64}` is kept, anything else is replaced by a UUID; it is on every response the handler writes (the JDK server's own plain-HTML 400 is the one exception) and on every log line of the request. One access line per request (method, route template, status, duration; DEBUG for 2xx on the health routes). Access decisions are logged by `SecuredWaitlistService` as before. `/v1/health` is liveness, `/v1/health/ready` readiness. A request id is a correlation aid chosen by the caller, never an identity or a trust signal. Telemetry (H2-03): the OpenTelemetry Java agent (pinned, checksum-verified) is attached only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and ships logs, metrics and traces over OTLP; the application adds one SERVER span per request and one span per secured operation, counters for enroll, drop, promotion and skipped learners, and a duration histogram by route template, through the OpenTelemetry API wrapped in `observability.Telemetry`. The agent's own JDK HTTP server instrumentation is disabled because it records raw paths, queries and the user agent. No learner id, subject, token or raw path is used as an attribute or label; JSON log lines carry `trace_id` and `span_id`. OTLP log bodies repeat the sanitized decision lines. |
 | Configuration | Environment variables only (see `WaitlistApiApplication` javadoc), validated at startup with messages that name the variable and never the value. Auth: `AUTH_ISSUER`, `AUTH_AUDIENCE` (required), exactly one of `AUTH_JWKS_URL` or `AUTH_HMAC_SECRET`, optional `AUTH_ROLES_CLAIM` (claim name or JSON Pointer, default `roles`). Compose requires the `AUTH_*` variables for every command, including the test profile |
 | Performance | Operations are O(P) typically; promotion scans the waitlist (O(W) worst case); pool size via `DB_POOL_SIZE`. A hot single offering serializes on its lock by design |
@@ -536,6 +566,7 @@ curl localhost:8080/v1/offering                                 -H "Authorizatio
 | Date | Change |
 |---|---|
 | 2026-12-25 | Synced after H2-07, H2-08, O6, T-08c, the Jackson 3 pin and the CI mutation job: 708 tests, line 93.5%, branch 92.5% (`master` after PR #57). Docs only |
+| 2026-12-28 | External review fixes: stale S1/T status text, public allow-list in section 20, Idempotency-Key check order, audit columns in the ER diagram, current interfaces in the UML diagram, stage 8 in section 14; 734 tests, line 93.4%, branch 92.8% |
 | 2026-12-25 | Synced after S1-10, H2-04, T-08 and T-09: 647 tests, line 92.8%, branch 92.7% (`master` after PR #54) | Docs only |
 | 2026-12-13 | Final submission sync: 623 tests, line 91.9%, branch 92.6%; H2-01, H2-03, H2-05 and T-07 recorded; only T-08 and T-09 remain unbuilt | Docs only |
 | 2026-12-13 | Submission refresh (SUB-01): test figures from a real run (464 tests, line 90.8%, branch 92.2%), T-06 ArchUnit rules and H2-02 readiness recorded, unbuilt items (T-07, T-08, H2-01) listed as not done. | Docs only |
