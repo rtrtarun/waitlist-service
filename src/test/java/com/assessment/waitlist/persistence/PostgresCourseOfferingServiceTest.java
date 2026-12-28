@@ -52,10 +52,35 @@ class PostgresCourseOfferingServiceTest extends CourseOfferingServiceTest {
 
     @Override
     protected CourseOfferingService createService(int capacity) {
+        return createService(capacity, Set.of(PREREQ));
+    }
+
+    @Override
+    protected CourseOfferingService createService(int capacity, Set<String> prerequisites) {
         exec("DELETE FROM registrations WHERE offering_id = 'CS201'");
         exec("DELETE FROM offerings WHERE offering_id = 'CS201'");
-        return new PostgresCourseOfferingService(ds, new OfferingConfig("CS201", capacity, Set.of(PREREQ)),
+        return new PostgresCourseOfferingService(ds, new OfferingConfig("CS201", capacity, prerequisites),
                 (PostgresLearnerDirectory) directory);
+    }
+
+    /** Every UPDATE of a learner or registration advances updated_at and keeps created_at (V2 audit columns). */
+    @Test
+    void updatesAdvanceUpdatedAtAndKeepCreatedAt() {
+        eligible("s1", "w1");
+        CourseOfferingService svc = createService(1);
+        svc.enroll("s1");
+        svc.enroll("w1");
+        exec("UPDATE learners SET created_at = '2000-01-01', updated_at = '2000-01-01'");
+        exec("UPDATE registrations SET created_at = '2000-01-01', updated_at = '2000-01-01'");
+
+        directory.updateCompletedCourses("s1", Set.of(PREREQ, "MATH101"));
+        directory.registerLearner("w1", Set.of(PREREQ, "ART100")); // upsert of a known learner
+        assertEquals(Optional.of("w1"), svc.drop("s1").promotedLearnerId());
+
+        assertEquals(2, count("SELECT count(*) FROM learners WHERE updated_at > '2001-01-01' "
+                + "AND created_at = '2000-01-01'"));
+        assertEquals(1, count("SELECT count(*) FROM registrations WHERE learner_id = 'w1' "
+                + "AND updated_at > '2001-01-01' AND created_at = '2000-01-01'"));
     }
 
     /**
