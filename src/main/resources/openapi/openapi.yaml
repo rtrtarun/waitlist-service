@@ -10,9 +10,9 @@ info:
     Domain outcomes are returned as status codes in the body; every non-success outcome
     leaves state unchanged.
 
-    Error media types: domain outcomes (EnrollResult and DropResult, including their 400, 404, 409
+    Error media types: domain outcomes (EnrollResult, DropResult and CapacityResult, including their 400, 404, 409
     and 422) are application/json and clients read the body status field. Every other error (learner
-    setup, waitlist paging and Idempotency-Key validation 400, Idempotency-Key reuse 422, 401 with a WWW-Authenticate header, 403, unknown path 404, 405 with an Allow header, 500) is RFC 9457
+    setup, waitlist paging, capacity and Idempotency-Key validation 400, Idempotency-Key reuse 422, 401 with a WWW-Authenticate header, 403, unknown path 404, 405 with an Allow header, 500) is RFC 9457
     application/problem+json with the Problem schema. A malformed request URI (for example a bad
     percent-escape) can receive a plain-HTML 400 from the server itself, before the application runs.
 
@@ -155,6 +155,87 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /v1/offering/promotions:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      tags: [Offering]
+      operationId: fillOpenSeats
+      summary: Give open seats to eligible waitlisted learners, in queue order
+      description: >
+        Scans the waitlist from the head. Each eligible learner gets an open seat until no seat is open or the
+        waitlist ends. An ineligible learner is skipped and keeps their place. Use it after a learner record
+        changes, so that a learner who now has the prerequisites gets a seat that is open. With no open seat
+        nothing changes. The request has no body; query parameters are ignored.
+
+        Roles: REGISTRAR, ADMIN. A LEARNER receives 403.
+      responses:
+        '200':
+          description: Promotions done (the list can be empty)
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromotionResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /v1/offering/capacity:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    put:
+      tags: [Offering]
+      operationId: changeCapacity
+      summary: Change the capacity of the offering
+      description: >
+        An increase gives the new seats to eligible waitlisted learners at once, with the rule of
+        POST /v1/offering/promotions. A decrease to less than the number of enrolled learners is refused (409),
+        so a change never removes an enrolled learner. The value is stored: with PostgreSQL it stays after a
+        restart, and the CAPACITY variable is used only when the offering is created.
+
+        Roles: ADMIN. LEARNER and REGISTRAR receive 403.
+      parameters:
+        - name: capacity
+          in: query
+          required: true
+          description: The new capacity, given once.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100000
+            example: 40
+      responses:
+        '200':
+          description: Capacity changed (status CHANGED) or already at that value (status UNCHANGED)
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CapacityResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Refused (status BELOW_ENROLLED); nothing changed
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CapacityResult'
         '500':
           $ref: '#/components/responses/InternalError'
   /v1/offering/enrollments/{learnerId}:
@@ -680,6 +761,51 @@ components:
         availableSeats:
           type: integer
           minimum: 0
+    PromotionResult:
+      type: object
+      required: [promotedLearnerIds, skippedLearnerIds, availableSeats]
+      properties:
+        promotedLearnerIds:
+          type: array
+          description: Learners who got a seat, in the order of promotion.
+          items:
+            type: string
+        skippedLearnerIds:
+          type: array
+          description: Ineligible waitlisted learners passed over, still in their original positions.
+          items:
+            type: string
+        availableSeats:
+          type: integer
+          minimum: 0
+    CapacityStatus:
+      type: string
+      description: INVALID_REQUEST does not appear in a body; an out-of-range capacity gets a 400 Problem.
+      enum:
+        - CHANGED
+        - UNCHANGED
+        - BELOW_ENROLLED
+        - INVALID_REQUEST
+    CapacityResult:
+      type: object
+      required: [status, capacity, promotedLearnerIds, skippedLearnerIds, reason]
+      properties:
+        status:
+          $ref: '#/components/schemas/CapacityStatus'
+        capacity:
+          type: integer
+          minimum: 1
+          description: The capacity after the request (the old capacity when nothing changed).
+        promotedLearnerIds:
+          type: array
+          items:
+            type: string
+        skippedLearnerIds:
+          type: array
+          items:
+            type: string
+        reason:
+          type: string
     RegistrationStatus:
       type: object
       required: [learnerId, state, waitlistPosition]

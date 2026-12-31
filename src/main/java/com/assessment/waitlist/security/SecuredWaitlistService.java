@@ -3,6 +3,7 @@ package com.assessment.waitlist.security;
 import com.assessment.waitlist.api.CourseOfferingService;
 import com.assessment.waitlist.api.IdempotentOfferingService;
 import com.assessment.waitlist.api.LearnerRegistry;
+import com.assessment.waitlist.model.CapacityResult;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.EnrollResult;
 import com.assessment.waitlist.model.IdempotencyContext;
@@ -10,6 +11,7 @@ import com.assessment.waitlist.model.IdempotentOutcome;
 import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.PromotionResult;
 import com.assessment.waitlist.model.StoredResponse;
 import com.assessment.waitlist.model.RegistrationStatus;
 import com.assessment.waitlist.model.WaitlistPage;
@@ -51,7 +53,7 @@ public final class SecuredWaitlistService {
 
     /** Operation names written to the decision log (security-design 8; WAITLIST_PAGE and SUMMARY from H2-01, STATUS from S1-10). */
     private enum Operation {
-        SNAPSHOT, WAITLIST_PAGE, SUMMARY, STATUS, ENROLL, DROP, PUT_LEARNER
+        SNAPSHOT, WAITLIST_PAGE, SUMMARY, STATUS, ENROLL, DROP, PUT_LEARNER, FILL_SEATS, CHANGE_CAPACITY
     }
 
     /** Span name prefix; the operation's enum name completes it. */
@@ -213,6 +215,29 @@ public final class SecuredWaitlistService {
         }
         return run(principal, Operation.PUT_LEARNER, target, Level.INFO,
                 () -> learners.registerLearner(learnerId, completedCourses), l -> "REGISTERED");
+    }
+
+    /**
+     * Fills open seats from the waitlist; needs {@link Permission#ENROLLMENT_ANY} (registrar and admin), because it
+     * enrolls learners other than the caller. One domain call.
+     */
+    public PromotionResult fillOpenSeats(Principal principal) {
+        requirePrincipal(principal);
+        if (!AccessPolicy.canFillSeats(principal)) {
+            throw deny(principal, Operation.FILL_SEATS, NO_TARGET, Permission.ENROLLMENT_ANY);
+        }
+        return run(principal, Operation.FILL_SEATS, NO_TARGET, Level.INFO, offering::fillOpenSeats,
+                r -> "PROMOTED=" + r.promotedLearnerIds().size());
+    }
+
+    /** Sets a new capacity; needs {@link Permission#OFFERING_MANAGE} (admin only). One domain call. */
+    public CapacityResult changeCapacity(Principal principal, int newCapacity) {
+        requirePrincipal(principal);
+        if (!AccessPolicy.canManageOffering(principal)) {
+            throw deny(principal, Operation.CHANGE_CAPACITY, NO_TARGET, Permission.OFFERING_MANAGE);
+        }
+        return run(principal, Operation.CHANGE_CAPACITY, NO_TARGET, Level.INFO,
+                () -> offering.changeCapacity(newCapacity), r -> r.status().name());
     }
 
     private static void requirePrincipal(Principal principal) {

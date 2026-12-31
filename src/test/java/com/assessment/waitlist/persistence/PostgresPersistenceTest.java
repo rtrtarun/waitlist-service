@@ -10,6 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.assessment.waitlist.api.CourseOfferingService;
 import com.assessment.waitlist.api.LearnerRegistry;
 import com.assessment.waitlist.logging.JsonLogging;
+import com.assessment.waitlist.model.CapacityResult;
+import com.assessment.waitlist.model.CapacityStatus;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.DropStatus;
 import com.assessment.waitlist.model.EnrollResult;
@@ -183,9 +185,39 @@ class PostgresPersistenceTest {
 
     // ---- Definition drift ----
 
+    /** An admin can change the capacity at run time, so a restart keeps the stored capacity, not the configured one. */
     @Test
-    void startupRefusesWhenStoredCapacityDiffersFromConfiguration() throws SQLException {
-        assertDriftRefused(new OfferingConfig(OFFERING, 4, Set.of(PREREQ)));
+    void startupKeepsTheStoredCapacityWhenItDiffersFromConfiguration() throws SQLException {
+        HikariDataSource ds = openPool(url(), 4);
+        PostgresLearnerDirectory directory = new PostgresLearnerDirectory(ds);
+        PostgresCourseOfferingService running = new PostgresCourseOfferingService(ds, CONFIG, directory);
+        directory.registerLearner("e1", Set.of(PREREQ));
+        running.enroll("e1");
+        assertEquals(CapacityStatus.CHANGED, running.changeCapacity(7).status());
+
+        PostgresCourseOfferingService restarted = new PostgresCourseOfferingService(ds, CONFIG, directory);
+        assertEquals(7, restarted.getSnapshot().capacity());
+        assertEquals(7, restarted.getSummary().capacity());
+        assertEquals(List.of("e1"), restarted.getSnapshot().enrolledIds());
+    }
+
+    /** A second node sees a capacity change at once: every operation reads the capacity under the row lock. */
+    @Test
+    void aCapacityChangeOnOneInstanceIsUsedByAnother() throws SQLException {
+        HikariDataSource ds = openPool(url(), 4);
+        PostgresLearnerDirectory directory = new PostgresLearnerDirectory(ds);
+        PostgresCourseOfferingService one = new PostgresCourseOfferingService(ds, CONFIG, directory);
+        PostgresCourseOfferingService two = new PostgresCourseOfferingService(ds, CONFIG, directory);
+        for (String id : List.of("e1", "e2", "e3", "w1")) {
+            directory.registerLearner(id, Set.of(PREREQ));
+            one.enroll(id);
+        }
+        assertEquals(List.of("w1"), two.getSnapshot().waitlistIds());
+        CapacityResult r = one.changeCapacity(4);
+        assertEquals(List.of("w1"), r.promotedLearnerIds());
+        directory.registerLearner("late", Set.of(PREREQ));
+        assertEquals(EnrollStatus.WAITLISTED, two.enroll("late").status());
+        SharedAssertions.invariants(two.getSnapshot());
     }
 
     @Test
@@ -198,7 +230,7 @@ class PostgresPersistenceTest {
     @Test
     void definitionDriftFailsWithIllegalStateException() throws SQLException {
         assertEquals(IllegalStateException.class,
-                assertDriftRefused(new OfferingConfig(OFFERING, 4, Set.of(PREREQ))).getClass());
+                assertDriftRefused(new OfferingConfig(OFFERING, 3, Set.of())).getClass());
         assertEquals(IllegalStateException.class,
                 assertDriftRefused(new OfferingConfig(OFFERING, 3, Set.of(PREREQ, "CS102"))).getClass());
     }

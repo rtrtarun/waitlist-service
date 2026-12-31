@@ -60,4 +60,14 @@ public final class AccessPolicy {
     public static boolean canManageLearners(Principal principal) {
         return permissionsOf(principal).contains(Permission.LEARNER_MANAGE);
     }
+
+    /** True when the principal can fill open seats from the waitlist: the same grant as acting for any learner. */
+    public static boolean canFillSeats(Principal principal) {
+        return permissionsOf(principal).contains(Permission.ENROLLMENT_ANY);
+    }
+
+    /** True when the principal can change the offering definition (capacity). */
+    public static boolean canManageOffering(Principal principal) {
+        return permissionsOf(principal).contains(Permission.OFFERING_MANAGE);
+    }
 }

@@ -1,10 +1,12 @@
 package com.assessment.waitlist.http;
 
+import com.assessment.waitlist.model.CapacityResult;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.EnrollResult;
 import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.PromotionResult;
 import com.assessment.waitlist.model.RegistrationStatus;
 import com.assessment.waitlist.model.WaitlistPage;
 import java.util.Collection;
@@ -56,6 +58,20 @@ final class Json {
                 + ",\"enrolledCount\":" + s.enrolledCount()
                 + ",\"waitlistedCount\":" + s.waitlistedCount()
                 + ",\"availableSeats\":" + s.availableSeats() + "}";
+    }
+
+    static String promotionResult(PromotionResult r) {
+        return "{\"promotedLearnerIds\":" + array(r.promotedLearnerIds())
+                + ",\"skippedLearnerIds\":" + array(r.skippedLearnerIds())
+                + ",\"availableSeats\":" + r.availableSeats() + "}";
+    }
+
+    static String capacityResult(CapacityResult r) {
+        return "{\"status\":" + quote(r.status().name())
+                + ",\"capacity\":" + r.capacity()
+                + ",\"promotedLearnerIds\":" + array(r.promotedLearnerIds())
+                + ",\"skippedLearnerIds\":" + array(r.skippedLearnerIds())
+                + ",\"reason\":" + quote(r.reason()) + "}";
     }
 
     static String learner(Learner l) {

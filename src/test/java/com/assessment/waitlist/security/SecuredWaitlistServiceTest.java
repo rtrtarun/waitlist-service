@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.assessment.waitlist.api.CourseOfferingService;
 import com.assessment.waitlist.api.LearnerRegistry;
+import com.assessment.waitlist.model.CapacityResult;
+import com.assessment.waitlist.model.CapacityStatus;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.DropStatus;
 import com.assessment.waitlist.model.EnrollResult;
@@ -16,6 +18,7 @@ import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.PromotionResult;
 import com.assessment.waitlist.model.RegistrationState;
 import com.assessment.waitlist.model.RegistrationStatus;
 import com.assessment.waitlist.model.WaitlistPage;
@@ -165,6 +168,49 @@ class SecuredWaitlistServiceTest {
         assertEquals(2, records.size());
         assertEquals(Level.FINE, records.get(0).getLevel(), "successful reads log at DEBUG");
         assertEquals("access decision subject=\"r\" operation=SNAPSHOT target=- outcome=OK", message(0));
+    }
+
+    // ---------------------------------------------------------------- seat refill and capacity
+
+    @Test
+    void fillOpenSeatsDeniedForLearnerAndNoRoles() {
+        seedEnrolledAndWaitlisted();
+        assertDeniedAndUnchanged(Permission.ENROLLMENT_ANY, () -> secured.fillOpenSeats(LEARNER_A));
+        records.clear();
+        assertDeniedAndUnchanged(Permission.ENROLLMENT_ANY, () -> secured.fillOpenSeats(NO_ROLES));
+    }
+
+    @Test
+    void fillOpenSeatsAllowedForRegistrarAndAdminWithOneDomainCallEach() {
+        seedEnrolledAndWaitlisted();
+        for (Principal staff : List.of(REGISTRAR, ADMIN)) {
+            PromotionResult r = secured.fillOpenSeats(staff);
+            assertEquals(List.of(), r.promotedLearnerIds()); // the one seat is taken
+        }
+        assertEquals(2, offering.calls.get(), "one domain call per secured call");
+        assertEquals(Level.INFO, records.get(0).getLevel());
+        assertEquals("access decision subject=\"r\" operation=FILL_SEATS target=- outcome=PROMOTED=0", message(0));
+    }
+
+    @Test
+    void changeCapacityDeniedForEveryoneButAdmin() {
+        seedEnrolledAndWaitlisted();
+        for (Principal caller : List.of(LEARNER_A, REGISTRAR, NO_ROLES)) {
+            records.clear();
+            assertDeniedAndUnchanged(Permission.OFFERING_MANAGE, () -> secured.changeCapacity(caller, 5));
+        }
+    }
+
+    @Test
+    void adminChangesCapacityWithOneDomainCall() {
+        seedEnrolledAndWaitlisted();
+        CapacityResult r = secured.changeCapacity(ADMIN, 2);
+        assertEquals(CapacityStatus.CHANGED, r.status());
+        assertEquals(List.of("a"), r.promotedLearnerIds());
+        assertEquals(1, offering.calls.get(), "one domain call per secured call");
+        assertEquals("access decision subject=\"x\" operation=CHANGE_CAPACITY target=- outcome=CHANGED", message(0));
+        assertEquals(CapacityStatus.INVALID_REQUEST, secured.changeCapacity(ADMIN, 0).status());
+        assertTrue(message(1).endsWith("outcome=INVALID_REQUEST"), message(1));
     }
 
     // ---------------------------------------------------------------- own status (S1-10)
@@ -576,6 +622,16 @@ class SecuredWaitlistServiceTest {
         public RegistrationStatus statusOf(String learnerId) {
             return fail();
         }
+
+        @Override
+        public PromotionResult fillOpenSeats() {
+            return fail();
+        }
+
+        @Override
+        public CapacityResult changeCapacity(int newCapacity) {
+            return fail();
+        }
     }
 
     /** Throws the given throwable from registerLearner; the other methods are not used by the secured service. */
@@ -651,6 +707,18 @@ class SecuredWaitlistServiceTest {
         public RegistrationStatus statusOf(String learnerId) {
             calls.incrementAndGet();
             return delegate.statusOf(learnerId);
+        }
+
+        @Override
+        public PromotionResult fillOpenSeats() {
+            calls.incrementAndGet();
+            return delegate.fillOpenSeats();
+        }
+
+        @Override
+        public CapacityResult changeCapacity(int newCapacity) {
+            calls.incrementAndGet();
+            return delegate.changeCapacity(newCapacity);
         }
     }
 
