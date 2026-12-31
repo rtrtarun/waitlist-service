@@ -614,7 +614,11 @@ public final class WaitlistHttpServer {
         if (value == null || !value.matches("[0-9]{1,6}")) {
             return INVALID_CAPACITY_VALUE;
         }
-        return Integer.parseInt(value);
+        int result = 0;
+        for (int i = 0; i < value.length(); i++) {
+            result = result * 10 + (value.charAt(i) - '0'); // at most 6 ASCII digits, so no overflow
+        }
+        return result;
     }
 
     /** Percent-decodes a raw URL component; '+' is kept literal (path semantics). */

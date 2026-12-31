@@ -114,9 +114,11 @@ public final class WaitlistMain {
         return env;
     }
 
+    private static final SecureRandom RANDOM = new SecureRandom();
+
     private static String newSecret() {
         byte[] bytes = new byte[48];
-        new SecureRandom().nextBytes(bytes);
+        RANDOM.nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes); // 64 ASCII characters
     }
 
