@@ -4,6 +4,8 @@ import com.assessment.waitlist.api.StoreReadiness;
 import com.assessment.waitlist.logging.LogFields;
 import com.assessment.waitlist.logging.RequestContext;
 import com.assessment.waitlist.logging.RequestIds;
+import com.assessment.waitlist.model.CapacityResult;
+import com.assessment.waitlist.model.CapacityStatus;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.EnrollResult;
 import com.assessment.waitlist.model.IdempotencyContext;
@@ -178,6 +180,8 @@ public final class WaitlistHttpServer {
         SUMMARY("/v1/offering/summary", "GET"),
         ENROLLMENT("/v1/offering/enrollments/{learnerId}", "GET, PUT, DELETE"),
         LEARNER("/v1/learners/{learnerId}", "PUT"),
+        PROMOTIONS("/v1/offering/promotions", "POST"),
+        CAPACITY("/v1/offering/capacity", "PUT"),
         /** No route matches: logged under this fixed word, never the raw path. */
         UNMATCHED("unmatched", null);
 
@@ -205,6 +209,10 @@ public final class WaitlistHttpServer {
                     return WAITLIST;
                 } else if (seg.length == 4 && resource.equals("offering") && seg[3].equals("summary")) {
                     return SUMMARY;
+                } else if (seg.length == 4 && resource.equals("offering") && seg[3].equals("promotions")) {
+                    return PROMOTIONS;
+                } else if (seg.length == 4 && resource.equals("offering") && seg[3].equals("capacity")) {
+                    return CAPACITY;
                 } else if (seg.length == 5 && resource.equals("offering") && seg[3].equals("enrollments")) {
                     return ENROLLMENT;
                 } else if (seg.length == 4 && resource.equals("learners")) {
@@ -269,6 +277,15 @@ public final class WaitlistHttpServer {
                     }
                 }
                 case LEARNER -> putLearner(ex, principal, learnerId);
+                case PROMOTIONS -> send(ex, 200, Json.promotionResult(secured.fillOpenSeats(principal)));
+                case CAPACITY -> {
+                    CapacityResult result = secured.changeCapacity(principal, capacity(ex.getRequestURI().getRawQuery()));
+                    if (result.status() == CapacityStatus.INVALID_REQUEST) {
+                        problem(ex, 400, "Bad Request", "BAD_REQUEST", CapacityResult.RANGE_RULE);
+                    } else {
+                        send(ex, HttpStatusMapper.forCapacity(result.status()), Json.capacityResult(result));
+                    }
+                }
                 default -> throw new IllegalStateException("unreachable route");
             }
         } catch (AccessDeniedException e) {
@@ -567,6 +584,39 @@ public final class WaitlistHttpServer {
         ex.getResponseBody().write(body);
     }
 
+    /** Written in place of a capacity that is missing, not a plain number or repeated; the domain rejects it. */
+    private static final int INVALID_CAPACITY_VALUE = -1;
+
+    /**
+     * Parses {@code capacity} from a raw query string: 1 to 6 ASCII digits, given once. Anything else becomes
+     * {@link #INVALID_CAPACITY_VALUE}, so the request fails the domain's range check after the permission check. This
+     * is syntax only: the range itself is the domain's.
+     */
+    static int capacity(String rawQuery) {
+        String value = null;
+        if (rawQuery != null) {
+            for (String pair : rawQuery.split("&")) {
+                int eq = pair.indexOf('=');
+                String key;
+                try {
+                    key = decode(eq < 0 ? pair : pair.substring(0, eq));
+                } catch (IllegalArgumentException e) {
+                    return INVALID_CAPACITY_VALUE;
+                }
+                if (key.equals("capacity")) {
+                    if (value != null || eq < 0) {
+                        return INVALID_CAPACITY_VALUE;
+                    }
+                    value = pair.substring(eq + 1);
+                }
+            }
+        }
+        if (value == null || !value.matches("[0-9]{1,6}")) {
+            return INVALID_CAPACITY_VALUE;
+        }
+        return Integer.parseInt(value);
+    }
+
     /** Percent-decodes a raw URL component; '+' is kept literal (path semantics). */
     static String decode(String raw) {
         return URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8);
@@ -576,6 +626,6 @@ public final class WaitlistHttpServer {
         return List.of("GET /v1/health", "GET /v1/health/ready", "GET /v1/openapi.yaml", "GET /v1/offering",
                 "GET /v1/offering/waitlist", "GET /v1/offering/summary",
                 "GET /v1/offering/enrollments/{learnerId}", "PUT /v1/offering/enrollments/{learnerId}", "DELETE /v1/offering/enrollments/{learnerId}",
-                "PUT /v1/learners/{learnerId}");
+                "PUT /v1/learners/{learnerId}", "POST /v1/offering/promotions", "PUT /v1/offering/capacity");
     }
 }

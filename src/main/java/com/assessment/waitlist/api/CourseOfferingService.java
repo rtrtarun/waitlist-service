@@ -1,9 +1,11 @@
 package com.assessment.waitlist.api;
 
+import com.assessment.waitlist.model.CapacityResult;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.EnrollResult;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.PromotionResult;
 import com.assessment.waitlist.model.RegistrationStatus;
 import com.assessment.waitlist.model.WaitlistPage;
 
@@ -56,4 +58,23 @@ public interface CourseOfferingService {
      *         read; checked before any lock or query) for an id that breaks the learner id rule (null included)
      */
     RegistrationStatus statusOf(String learnerId);
+
+    /**
+     * Fills the open seats from the waitlist. The store examines the waitlist in FIFO order and promotes each eligible
+     * learner until no seat is open or the waitlist ends. An ineligible learner is skipped and keeps their place.
+     * Use it after a waitlisted learner completes a prerequisite while a seat is open. It is safe to call at any
+     * time: with no open seat or no eligible learner it changes nothing. Atomic, under the same lock (in-memory) or
+     * offering row lock (PostgreSQL) as {@link #drop(String)}.
+     */
+    PromotionResult fillOpenSeats();
+
+    /**
+     * Sets a new capacity. An increase fills the new seats from the waitlist with the rule of
+     * {@link #fillOpenSeats()}. A decrease is refused when it is less than the number of enrolled learners, so a
+     * change never removes an enrolled learner. Atomic, under the same lock as {@link #drop(String)}.
+     *
+     * @return status {@code CHANGED}, {@code UNCHANGED}, {@code BELOW_ENROLLED}, or {@code INVALID_REQUEST} (nothing
+     *         read; checked before any lock or query) for a capacity outside 1 to {@link CapacityResult#MAX_CAPACITY}
+     */
+    CapacityResult changeCapacity(int newCapacity);
 }

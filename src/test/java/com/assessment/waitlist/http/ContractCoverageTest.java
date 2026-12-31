@@ -100,6 +100,8 @@ class ContractCoverageTest {
     private static final String ENROLL = "/v1/offering/enrollments/{learnerId}";
     private static final String WAITLIST = "/v1/offering/waitlist";
     private static final String SUMMARY = "/v1/offering/summary";
+    private static final String PROMOTIONS = "/v1/offering/promotions";
+    private static final String CAPACITY = "/v1/offering/capacity";
 
     private record Fixture(WaitlistHttpServer server, HttpClient client, String base) {
         /** Sends the request as an admin and requires the response to conform to the contract and carry the status. */
@@ -200,8 +202,9 @@ class ContractCoverageTest {
         m.put("GET /v1/offering 200", f -> f.expect(200, "GET", "/v1/offering"));
         for (String[] r : new String[][] {{"GET", "/v1/offering"}, {"GET", WAITLIST}, {"GET", SUMMARY},
                 {"GET", "/v1/offering/enrollments/s1"}, {"PUT", "/v1/offering/enrollments/s1"}, {"DELETE", "/v1/offering/enrollments/s1"},
-                {"PUT", "/v1/learners/a"}}) {
-            String template = r[1].replace("/s1", "/{learnerId}").replace("/learners/a", "/learners/{learnerId}");
+                {"PUT", "/v1/learners/a"}, {"POST", PROMOTIONS}, {"PUT", CAPACITY + "?capacity=3"}}) {
+            String template = r[1].replace("/s1", "/{learnerId}").replace("/learners/a", "/learners/{learnerId}")
+                    .replace("?capacity=3", "");
             m.put(r[0] + " " + template + " 401", f -> f.expectAs(null, 401, r[0], r[1]));
         }
         m.put("GET /v1/offering 403", f -> f.expectAs(HttpTestAuth.token("a", "LEARNER"), 403, "GET", "/v1/offering"));
@@ -263,6 +266,31 @@ class ContractCoverageTest {
             f.expectKeyed(404, "DELETE", "/v1/offering/enrollments/never", "");
             f.expectKeyed(422, "DELETE", "/v1/offering/enrollments/never", "?x=1"); // same key, another request
         });
+        m.put("POST " + PROMOTIONS + " 200", f -> {
+            learners(f, "s1", "s2", "s3");
+            f.expect(201, "PUT", "/v1/offering/enrollments/s1");
+            f.expect(201, "PUT", "/v1/offering/enrollments/s2");
+            f.expect(202, "PUT", "/v1/offering/enrollments/s3");
+            f.expect(200, "POST", PROMOTIONS); // no open seat: an empty list
+        });
+        m.put("POST " + PROMOTIONS + " 403", f -> f.expectAs(HttpTestAuth.token("a", "LEARNER"), 403, "POST", PROMOTIONS));
+        m.put("PUT " + CAPACITY + " 200", f -> {
+            learners(f, "s1", "s2", "s3");
+            f.expect(201, "PUT", "/v1/offering/enrollments/s1");
+            f.expect(201, "PUT", "/v1/offering/enrollments/s2");
+            f.expect(202, "PUT", "/v1/offering/enrollments/s3");
+            f.expect(200, "PUT", CAPACITY + "?capacity=3"); // CHANGED, s3 promoted
+            f.expect(200, "PUT", CAPACITY + "?capacity=3"); // UNCHANGED
+        });
+        m.put("PUT " + CAPACITY + " 400", f -> f.expectInvalidId(400, "PUT", CAPACITY + "?capacity=0", CAPACITY));
+        m.put("PUT " + CAPACITY + " 403", f -> f.expectAs(HttpTestAuth.token("r", "REGISTRAR"), 403, "PUT",
+                CAPACITY + "?capacity=3"));
+        m.put("PUT " + CAPACITY + " 409", f -> {
+            learners(f, "s1", "s2");
+            f.expect(201, "PUT", "/v1/offering/enrollments/s1");
+            f.expect(201, "PUT", "/v1/offering/enrollments/s2");
+            f.expect(409, "PUT", CAPACITY + "?capacity=1");
+        });
         return m;
     }
 
@@ -276,6 +304,8 @@ class ContractCoverageTest {
         m.put("GET /v1/offering 500", f -> f.expect(500, "GET", "/v1/offering"));
         m.put("GET " + WAITLIST + " 500", f -> f.expect(500, "GET", WAITLIST));
         m.put("GET " + SUMMARY + " 500", f -> f.expect(500, "GET", SUMMARY));
+        m.put("POST " + PROMOTIONS + " 500", f -> f.expect(500, "POST", PROMOTIONS));
+        m.put("PUT " + CAPACITY + " 500", f -> f.expect(500, "PUT", CAPACITY + "?capacity=3"));
         m.put("GET /v1/health/ready 503", f -> f.expect(503, "GET", "/v1/health/ready"));
         return m;
     }

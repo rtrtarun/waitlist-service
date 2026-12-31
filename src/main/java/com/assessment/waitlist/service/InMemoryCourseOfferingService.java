@@ -3,6 +3,8 @@ package com.assessment.waitlist.service;
 import com.assessment.waitlist.api.IdempotentOfferingService;
 import com.assessment.waitlist.api.LearnerDirectory;
 import com.assessment.waitlist.api.StoreReadiness;
+import com.assessment.waitlist.model.CapacityResult;
+import com.assessment.waitlist.model.CapacityStatus;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.DropStatus;
 import com.assessment.waitlist.model.EnrollResult;
@@ -14,6 +16,7 @@ import com.assessment.waitlist.model.LearnerIds;
 import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.PromotionResult;
 import com.assessment.waitlist.model.StoredResponse;
 import com.assessment.waitlist.model.RegistrationState;
 import com.assessment.waitlist.model.RegistrationStatus;
@@ -59,6 +62,7 @@ public class InMemoryCourseOfferingService implements IdempotentOfferingService,
      */
     private final Map<String, Long> queueKeys = new HashMap<>();
     private long lastQueueKey; // guarded by lock; the first learner to join gets 1
+    private int capacity; // guarded by lock; starts at the configured capacity, changed only by changeCapacity
 
     /** Expired entries dropped per keyed request: bounded work under the lock. */
     private static final int PURGE_BATCH = 100;
@@ -94,6 +98,7 @@ public class InMemoryCourseOfferingService implements IdempotentOfferingService,
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.learnerDirectory = Objects.requireNonNull(learnerDirectory, "learnerDirectory must not be null");
+        this.capacity = config.capacity();
     }
 
     @Override
@@ -122,7 +127,7 @@ public class InMemoryCourseOfferingService implements IdempotentOfferingService,
                 return new EnrollResult(EnrollStatus.PREREQUISITE_NOT_MET, learnerId, Optional.empty(), missing,
                         "Missing prerequisites: " + missing);
             }
-            if (enrolled.size() < config.capacity()) {
+            if (enrolled.size() < capacity) {
                 enrolled.add(learnerId);
                 return new EnrollResult(EnrollStatus.ENROLLED, learnerId, Optional.empty(), Set.of(), "Enrolled.");
             }
@@ -242,9 +247,9 @@ public class InMemoryCourseOfferingService implements IdempotentOfferingService,
     public OfferingSnapshot getSnapshot() {
         lock.lock();
         try {
-            return new OfferingSnapshot(config.offeringId(), config.capacity(),
+            return new OfferingSnapshot(config.offeringId(), capacity,
                     new ArrayList<>(enrolled), new ArrayList<>(waitlist),
-                    config.capacity() - enrolled.size());
+                    capacity - enrolled.size());
         } finally {
             lock.unlock();
         }
@@ -284,7 +289,7 @@ public class InMemoryCourseOfferingService implements IdempotentOfferingService,
     public OfferingSummary getSummary() {
         lock.lock();
         try {
-            return new OfferingSummary(config.offeringId(), config.capacity(), enrolled.size(), waitlist.size());
+            return new OfferingSummary(config.offeringId(), capacity, enrolled.size(), waitlist.size());
         } finally {
             lock.unlock();
         }
@@ -307,6 +312,90 @@ public class InMemoryCourseOfferingService implements IdempotentOfferingService,
             return new RegistrationStatus(learnerId, RegistrationState.NOT_PRESENT, Optional.empty());
         } finally {
             lock.unlock();
+        }
+    }
+
+    @Override
+    public PromotionResult fillOpenSeats() {
+        List<String> lookupFailures = new ArrayList<>();
+        PromotionResult result;
+        lock.lock();
+        try {
+            result = fillLocked(lookupFailures);
+        } finally {
+            lock.unlock();
+        }
+        logFill(result.promotedLearnerIds().size(), result.skippedLearnerIds().size(), lookupFailures);
+        return result;
+    }
+
+    @Override
+    public CapacityResult changeCapacity(int newCapacity) {
+        if (!CapacityResult.isValidCapacity(newCapacity)) {
+            return new CapacityResult(CapacityStatus.INVALID_REQUEST, 0, List.of(), List.of(),
+                    CapacityResult.RANGE_RULE);
+        }
+        List<String> lookupFailures = new ArrayList<>();
+        CapacityResult result;
+        lock.lock();
+        try {
+            result = changeCapacityLocked(newCapacity, lookupFailures);
+        } finally {
+            lock.unlock();
+        }
+        logFill(result.promotedLearnerIds().size(), result.skippedLearnerIds().size(), lookupFailures);
+        return result;
+    }
+
+    /** Caller must hold the lock. */
+    private CapacityResult changeCapacityLocked(int newCapacity, List<String> lookupFailures) {
+        if (newCapacity == capacity) {
+            return new CapacityResult(CapacityStatus.UNCHANGED, capacity, List.of(), List.of(),
+                    "Capacity is already " + capacity + ".");
+        }
+        if (newCapacity < enrolled.size()) {
+            return new CapacityResult(CapacityStatus.BELOW_ENROLLED, capacity, List.of(), List.of(),
+                    "Capacity cannot be less than the " + enrolled.size() + " enrolled learners.");
+        }
+        capacity = newCapacity;
+        PromotionResult filled = fillLocked(lookupFailures);
+        return new CapacityResult(CapacityStatus.CHANGED, capacity, filled.promotedLearnerIds(),
+                filled.skippedLearnerIds(), "Capacity set to " + capacity + "; promoted "
+                + filled.promotedLearnerIds().size() + ".");
+    }
+
+    /**
+     * Caller must hold the lock. Promotes eligible waitlisted learners in FIFO order until no seat is open or the
+     * waitlist ends; ineligible learners are skipped and keep their place.
+     */
+    private PromotionResult fillLocked(List<String> lookupFailures) {
+        List<String> promoted = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        Iterator<String> it = waitlist.iterator();
+        while (enrolled.size() < capacity && it.hasNext()) {
+            String candidateId = it.next();
+            if (isEligibleCandidate(candidateId, lookupFailures)) {
+                it.remove();
+                queueKeys.remove(candidateId);
+                enrolled.add(candidateId);
+                promoted.add(candidateId);
+            } else {
+                skipped.add(candidateId);
+            }
+        }
+        return new PromotionResult(promoted, skipped, capacity - enrolled.size());
+    }
+
+    /** Logs after the lock is released: counts and exception class names only, never a learner id. */
+    private void logFill(int promoted, int skipped, List<String> lookupFailures) {
+        for (String failure : lookupFailures) {
+            LOG.log(System.Logger.Level.WARNING,
+                    "Offering {0}: directory lookup failed for a waitlisted learner ({1}); skipping",
+                    config.offeringId(), failure);
+        }
+        if (promoted > 0) {
+            LOG.log(System.Logger.Level.DEBUG, "Offering {0}: {1} promoted to open seats, {2} skipped",
+                    config.offeringId(), promoted, skipped);
         }
     }
 

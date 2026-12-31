@@ -2,6 +2,8 @@ package com.assessment.waitlist.persistence;
 
 import com.assessment.waitlist.api.IdempotentOfferingService;
 import com.assessment.waitlist.api.StoreReadiness;
+import com.assessment.waitlist.model.CapacityResult;
+import com.assessment.waitlist.model.CapacityStatus;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.DropStatus;
 import com.assessment.waitlist.model.EnrollResult;
@@ -13,6 +15,7 @@ import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.PromotionResult;
 import com.assessment.waitlist.model.StoredResponse;
 import com.assessment.waitlist.model.RegistrationState;
 import com.assessment.waitlist.model.RegistrationStatus;
@@ -45,6 +48,9 @@ import javax.sql.DataSource;
  * (the distributed equivalent of the in-memory ReentrantLock). Uniqueness and enrolled/waitlisted
  * disjointness are enforced by the (offering_id, learner_id) primary key on a single registrations table.
  *
+ * The capacity lives in the offering row. The configured capacity only seeds a new row; after that,
+ * {@link #changeCapacity(int)} is the only way to change it, and every operation reads it under the row lock.
+ *
  * Policy is identical to the in-memory service. One difference: a database error while evaluating a
  * waitlisted candidate aborts the whole drop (rolled back, seat not lost) instead of skipping the candidate.
  */
@@ -54,6 +60,7 @@ public final class PostgresCourseOfferingService implements IdempotentOfferingSe
     private static final Duration READINESS_TIMEOUT = Duration.ofSeconds(2);
     /** Probes run here so the 2 s bound also covers waiting for a pooled connection (Hikari waits up to 10 s). */
     private static final ExecutorService PROBES = Executors.newVirtualThreadPerTaskExecutor();
+    private static final System.Logger LOG = System.getLogger(PostgresCourseOfferingService.class.getName());
 
     private final DataSource ds;
     private final OfferingConfig config;
@@ -113,8 +120,9 @@ public final class PostgresCourseOfferingService implements IdempotentOfferingSe
         return inTransaction("getSnapshot", c -> {
             List<String> enrolled = ids(c, "ENROLLED", "enrolled_seq");
             List<String> waitlist = ids(c, "WAITLISTED", "queue_seq");
-            return new OfferingSnapshot(config.offeringId(), config.capacity(), enrolled, waitlist,
-                    config.capacity() - enrolled.size());
+            int capacity = storedCapacity(c);
+            return new OfferingSnapshot(config.offeringId(), capacity, enrolled, waitlist,
+                    capacity - enrolled.size());
         });
     }
 
@@ -134,7 +142,7 @@ public final class PostgresCourseOfferingService implements IdempotentOfferingSe
 
     @Override
     public OfferingSummary getSummary() {
-        return inTransaction("getSummary", c -> new OfferingSummary(config.offeringId(), config.capacity(),
+        return inTransaction("getSummary", c -> new OfferingSummary(config.offeringId(), storedCapacity(c),
                 count(c, "ENROLLED"), count(c, "WAITLISTED")));
     }
 
@@ -214,7 +222,7 @@ public final class PostgresCourseOfferingService implements IdempotentOfferingSe
             return new EnrollResult(EnrollStatus.PREREQUISITE_NOT_MET, id, Optional.empty(), missing,
                     "Missing prerequisites: " + missing);
         }
-        if (count(c, "ENROLLED") < config.capacity()) {
+        if (count(c, "ENROLLED") < storedCapacity(c)) {
             update(c, "INSERT INTO registrations (offering_id, learner_id, state, enrolled_seq) "
                     + "VALUES (?, ?, 'ENROLLED', nextval('registration_seq'))", config.offeringId(), id);
             return new EnrollResult(EnrollStatus.ENROLLED, id, Optional.empty(), Set.of(), "Enrolled.");
@@ -271,6 +279,77 @@ public final class PostgresCourseOfferingService implements IdempotentOfferingSe
                 ? "Dropped; promoted " + promoted + "."
                 : "Dropped; no eligible waitlisted learner to promote.";
         return new DropResult(DropStatus.DROPPED, droppedId, Optional.ofNullable(promoted), skipped, reason);
+    }
+
+    @Override
+    public PromotionResult fillOpenSeats() {
+        return inTransaction("fillOpenSeats", this::fill);
+    }
+
+    @Override
+    public CapacityResult changeCapacity(int newCapacity) {
+        if (!CapacityResult.isValidCapacity(newCapacity)) {
+            return new CapacityResult(CapacityStatus.INVALID_REQUEST, 0, List.of(), List.of(),
+                    CapacityResult.RANGE_RULE);
+        }
+        return inTransaction("changeCapacity", c -> {
+            int current = storedCapacity(c);
+            if (newCapacity == current) {
+                return new CapacityResult(CapacityStatus.UNCHANGED, current, List.of(), List.of(),
+                        "Capacity is already " + current + ".");
+            }
+            int enrolled = count(c, "ENROLLED");
+            if (newCapacity < enrolled) {
+                return new CapacityResult(CapacityStatus.BELOW_ENROLLED, current, List.of(), List.of(),
+                        "Capacity cannot be less than the " + enrolled + " enrolled learners.");
+            }
+            try (PreparedStatement ps = c.prepareStatement(
+                    "UPDATE offerings SET capacity = ?, updated_at = now() WHERE offering_id = ?")) {
+                ps.setInt(1, newCapacity);
+                ps.setString(2, config.offeringId());
+                ps.executeUpdate();
+            }
+            PromotionResult filled = fill(c);
+            return new CapacityResult(CapacityStatus.CHANGED, newCapacity, filled.promotedLearnerIds(),
+                    filled.skippedLearnerIds(), "Capacity set to " + newCapacity + "; promoted "
+                    + filled.promotedLearnerIds().size() + ".");
+        });
+    }
+
+    /**
+     * Promotes eligible waitlisted learners in queue order until no seat is open or the waitlist ends. Ineligible
+     * learners (missing prerequisites, or no learner row) are skipped and keep their place. Caller holds the row lock.
+     */
+    private PromotionResult fill(Connection c) throws SQLException {
+        int open = storedCapacity(c) - count(c, "ENROLLED");
+        List<String> promoted = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        if (open > 0) {
+            String sql = "SELECT r.learner_id, l.completed_courses FROM registrations r "
+                    + "LEFT JOIN learners l ON l.learner_id = r.learner_id "
+                    + "WHERE r.offering_id = ? AND r.state = 'WAITLISTED' ORDER BY r.queue_seq";
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                ps.setString(1, config.offeringId());
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (promoted.size() < open && rs.next()) {
+                        String candidate = rs.getString(1);
+                        java.sql.Array completedArray = rs.getArray(2);
+                        boolean eligible = completedArray != null
+                                && PostgresLearnerDirectory.toSet(completedArray).containsAll(config.prerequisites());
+                        if (eligible) {
+                            promoted.add(candidate);
+                        } else {
+                            skipped.add(candidate);
+                        }
+                    }
+                }
+            }
+            for (String id : promoted) {
+                update(c, "UPDATE registrations SET state = 'ENROLLED', enrolled_seq = nextval('registration_seq'), "
+                        + "updated_at = now() WHERE offering_id = ? AND learner_id = ?", config.offeringId(), id);
+            }
+        }
+        return new PromotionResult(promoted, skipped, Math.max(0, open - promoted.size()));
     }
 
     // ---- idempotency (same transaction and connection as the operation, after the offering row lock) ----
@@ -372,7 +451,23 @@ public final class PostgresCourseOfferingService implements IdempotentOfferingSe
         }
     }
 
-    /** Creates the offering row if absent and fails fast if the stored definition differs from the configured one. */
+    /** Reads the stored capacity. The caller already holds the offering row lock, so the value cannot change. */
+    private int storedCapacity(Connection c) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT capacity FROM offerings WHERE offering_id = ?")) {
+            ps.setString(1, config.offeringId());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new OfferingStoreException("Offering row missing: " + config.offeringId(), null);
+                }
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    /**
+     * Creates the offering row if absent. Fails fast if the stored prerequisites differ from the configured ones. A
+     * different stored capacity is not an error: an admin can change it at run time, so the stored value wins.
+     */
     private void ensureOffering() {
         try (Connection c = ds.getConnection()) {
             c.setAutoCommit(false);
@@ -391,9 +486,14 @@ public final class PostgresCourseOfferingService implements IdempotentOfferingSe
                     try (ResultSet rs = ps.executeQuery()) {
                         rs.next();
                         Set<String> stored = PostgresLearnerDirectory.toSet(rs.getArray(2));
-                        if (rs.getInt(1) != config.capacity() || !stored.equals(config.prerequisites())) {
+                        if (!stored.equals(config.prerequisites())) {
                             throw new IllegalStateException("Stored definition of offering " + config.offeringId()
-                                    + " differs from configuration (capacity/prerequisites); refusing to start.");
+                                    + " differs from configuration (prerequisites); refusing to start.");
+                        }
+                        if (rs.getInt(1) != config.capacity()) {
+                            LOG.log(System.Logger.Level.INFO, "Offering {0}: stored capacity {1} is used, not the "
+                                    + "configured {2} (changed at run time).", config.offeringId(), rs.getInt(1),
+                                    config.capacity());
                         }
                     }
                 }

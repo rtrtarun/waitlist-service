@@ -1,5 +1,6 @@
 package com.assessment.waitlist.http;
 
+import com.assessment.waitlist.model.CapacityStatus;
 import com.assessment.waitlist.model.DropStatus;
 import com.assessment.waitlist.model.EnrollStatus;
 
@@ -22,6 +23,14 @@ final class HttpStatusMapper {
         return switch (status) {
             case DROPPED, REMOVED_FROM_WAITLIST -> 200;
             case NOT_ENROLLED -> 404;
+            case INVALID_REQUEST -> 400;
+        };
+    }
+
+    static int forCapacity(CapacityStatus status) {
+        return switch (status) {
+            case CHANGED, UNCHANGED -> 200;
+            case BELOW_ENROLLED -> 409;
             case INVALID_REQUEST -> 400;
         };
     }

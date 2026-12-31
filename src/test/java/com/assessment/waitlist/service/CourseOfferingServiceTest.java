@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.assessment.waitlist.api.CourseOfferingService;
 import com.assessment.waitlist.api.LearnerRegistry;
+import com.assessment.waitlist.model.CapacityResult;
+import com.assessment.waitlist.model.CapacityStatus;
 import com.assessment.waitlist.model.DropResult;
 import com.assessment.waitlist.model.DropStatus;
 import com.assessment.waitlist.model.EnrollResult;
@@ -16,6 +18,7 @@ import com.assessment.waitlist.model.Learner;
 import com.assessment.waitlist.model.OfferingConfig;
 import com.assessment.waitlist.model.OfferingSnapshot;
 import com.assessment.waitlist.model.OfferingSummary;
+import com.assessment.waitlist.model.PromotionResult;
 import com.assessment.waitlist.model.RegistrationState;
 import com.assessment.waitlist.model.RegistrationStatus;
 import com.assessment.waitlist.model.WaitlistPage;
@@ -995,5 +998,194 @@ public abstract class CourseOfferingServiceTest {
             pool.shutdownNow();
         }
         assertInvariants(svc.getSnapshot());
+    }
+
+    // ---- Seat refill (fillOpenSeats) ----
+
+    @Test
+    void fillWithNoOpenSeatChangesNothing() {
+        eligible("a", "b", "c");
+        service.enroll("a");
+        service.enroll("b");
+        service.enroll("c");
+        OfferingSnapshot before = service.getSnapshot();
+        PromotionResult r = service.fillOpenSeats();
+        assertEquals(List.of(), r.promotedLearnerIds());
+        assertEquals(List.of(), r.skippedLearnerIds());
+        assertEquals(0, r.availableSeats());
+        assertEquals(before, service.getSnapshot());
+    }
+
+    @Test
+    void fillGivesAnOpenSeatToALearnerWhoBecameEligibleWhileWaiting() {
+        eligible("a", "b", "w1");
+        service.enroll("a");
+        service.enroll("b");
+        service.enroll("w1");
+        directory.updateCompletedCourses("w1", Set.of()); // w1 loses the prerequisite while waiting
+        assertEquals(DropStatus.DROPPED, service.drop("a").status()); // seat stays open: nobody eligible
+        assertEquals(1, service.getSnapshot().availableSeats());
+
+        directory.updateCompletedCourses("w1", Set.of(PREREQ)); // w1 qualifies again
+        PromotionResult r = service.fillOpenSeats();
+        assertEquals(List.of("w1"), r.promotedLearnerIds());
+        assertEquals(0, r.availableSeats());
+        OfferingSnapshot after = service.getSnapshot();
+        assertEquals(List.of("b", "w1"), after.enrolledIds());
+        assertEquals(List.of(), after.waitlistIds());
+        assertInvariants(after);
+    }
+
+    @Test
+    void fillSkipsAndRetainsIneligibleLearnersInQueueOrder() {
+        CourseOfferingService svc = newService(1);
+        eligible("seat", "x", "y", "z");
+        svc.enroll("seat");
+        svc.enroll("x");
+        svc.enroll("y");
+        svc.enroll("z");
+        directory.updateCompletedCourses("x", Set.of());
+        directory.updateCompletedCourses("y", Set.of());
+        directory.updateCompletedCourses("z", Set.of());
+        svc.drop("seat"); // nobody eligible: the seat stays open
+        directory.updateCompletedCourses("y", Set.of(PREREQ));
+
+        PromotionResult r = svc.fillOpenSeats();
+        assertEquals(List.of("y"), r.promotedLearnerIds());
+        assertEquals(List.of("x"), r.skippedLearnerIds(), "scan stops when no seat is open");
+        assertEquals(List.of("x", "z"), svc.getSnapshot().waitlistIds());
+        assertInvariants(svc.getSnapshot());
+    }
+
+    @Test
+    void fillWithNobodyEligibleKeepsTheSeatOpenAndTheQueueUnchanged() {
+        CourseOfferingService svc = newService(1);
+        eligible("seat", "x");
+        svc.enroll("seat");
+        svc.enroll("x");
+        directory.updateCompletedCourses("x", Set.of());
+        svc.drop("seat");
+        PromotionResult r = svc.fillOpenSeats();
+        assertEquals(List.of(), r.promotedLearnerIds());
+        assertEquals(List.of("x"), r.skippedLearnerIds());
+        assertEquals(1, r.availableSeats());
+        assertEquals(List.of("x"), svc.getSnapshot().waitlistIds());
+    }
+
+    // ---- Capacity change ----
+
+    @Test
+    void capacityIncreaseFillsTheNewSeatsInQueueOrder() {
+        eligible("a", "b", "w1", "w2", "w3");
+        for (String id : List.of("a", "b", "w1", "w2", "w3")) {
+            service.enroll(id);
+        }
+        CapacityResult r = service.changeCapacity(4);
+        assertEquals(CapacityStatus.CHANGED, r.status());
+        assertEquals(4, r.capacity());
+        assertEquals(List.of("w1", "w2"), r.promotedLearnerIds());
+        OfferingSnapshot s = service.getSnapshot();
+        assertEquals(4, s.capacity());
+        assertEquals(List.of("a", "b", "w1", "w2"), s.enrolledIds());
+        assertEquals(List.of("w3"), s.waitlistIds());
+        assertEquals(4, service.getSummary().capacity());
+        assertInvariants(s);
+    }
+
+    @Test
+    void capacityIncreaseSkipsAndRetainsIneligibleLearners() {
+        eligible("a", "b", "w1", "w2");
+        for (String id : List.of("a", "b", "w1", "w2")) {
+            service.enroll(id);
+        }
+        directory.updateCompletedCourses("w1", Set.of());
+        CapacityResult r = service.changeCapacity(3);
+        assertEquals(List.of("w2"), r.promotedLearnerIds());
+        assertEquals(List.of("w1"), r.skippedLearnerIds());
+        assertEquals(List.of("w1"), service.getSnapshot().waitlistIds());
+    }
+
+    @Test
+    void capacityDecreaseDownToTheEnrolledCountIsAllowed() {
+        CourseOfferingService svc = newService(5);
+        eligible("a", "b");
+        svc.enroll("a");
+        svc.enroll("b");
+        CapacityResult r = svc.changeCapacity(2);
+        assertEquals(CapacityStatus.CHANGED, r.status());
+        assertEquals(2, svc.getSnapshot().capacity());
+        eligible("c");
+        assertEquals(EnrollStatus.WAITLISTED, svc.enroll("c").status(), "the smaller capacity is used at once");
+    }
+
+    @Test
+    void capacityDecreaseBelowTheEnrolledCountIsRefusedAndChangesNothing() {
+        eligible("a", "b");
+        service.enroll("a");
+        service.enroll("b");
+        OfferingSnapshot before = service.getSnapshot();
+        CapacityResult r = service.changeCapacity(1);
+        assertEquals(CapacityStatus.BELOW_ENROLLED, r.status());
+        assertEquals(2, r.capacity());
+        assertEquals(before, service.getSnapshot());
+    }
+
+    @Test
+    void theSameCapacityIsUnchanged() {
+        CapacityResult r = service.changeCapacity(2);
+        assertEquals(CapacityStatus.UNCHANGED, r.status());
+        assertEquals(2, r.capacity());
+    }
+
+    @Test
+    void capacityOutOfRangeIsAnInvalidRequest() {
+        OfferingSnapshot before = service.getSnapshot();
+        for (int bad : new int[] {0, -1, CapacityResult.MAX_CAPACITY + 1, Integer.MIN_VALUE, Integer.MAX_VALUE}) {
+            CapacityResult r = service.changeCapacity(bad);
+            assertEquals(CapacityStatus.INVALID_REQUEST, r.status(), "capacity " + bad);
+            assertEquals(CapacityResult.RANGE_RULE, r.reason());
+        }
+        assertEquals(CapacityStatus.CHANGED, service.changeCapacity(CapacityResult.MAX_CAPACITY).status());
+        assertEquals(before.enrolledIds(), service.getSnapshot().enrolledIds());
+    }
+
+    @Test
+    void concurrentEnrollsAndACapacityIncreaseNeverOverfill() throws Exception {
+        CourseOfferingService svc = newService(2);
+        int learners = 20;
+        for (int i = 0; i < learners; i++) {
+            eligible("c" + i);
+        }
+        ExecutorService pool = Executors.newFixedThreadPool(learners + 1);
+        CountDownLatch ready = new CountDownLatch(learners + 1);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<?>> jobs = new ArrayList<>();
+            for (int i = 0; i < learners; i++) {
+                String id = "c" + i;
+                jobs.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return svc.enroll(id);
+                }));
+            }
+            jobs.add(pool.submit(() -> {
+                ready.countDown();
+                start.await();
+                return svc.changeCapacity(10);
+            }));
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            for (Future<?> job : jobs) {
+                job.get(30, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        OfferingSnapshot s = svc.getSnapshot();
+        assertEquals(10, s.capacity());
+        assertEquals(10, s.enrolledIds().size(), "every seat of the new capacity is taken");
+        assertEquals(learners - 10, s.waitlistIds().size());
+        assertInvariants(s);
     }
 }

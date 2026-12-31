@@ -14,6 +14,8 @@
 
 Status (2026-12-28): the **domain core, HTTP API, PostgreSQL store, Docker packaging, bearer-token authentication and role-based authorization, structured logs with request ids, OTLP telemetry (logs, metrics, traces), a paginated waitlist and an end-to-end suite on the built image are complete and verified**: 734 tests, 0 failures, 0 skipped, in Docker (line coverage 93.4%, branch 92.8%, `master` after the external review fixes (2026-12-28)), plus an end-to-end suite of 13 tests across a restart. The coverage gate (T-08), performance figures (T-09), Flyway migrations (H2-04) learner self-status (S1-10), idempotency keys (H2-07), database least privilege (H2-08) and the stricter learner id rule (O6) were added after the `submission-v1` tag; see [Roadmap and known issues](#roadmap-and-known-issues). [What is done and what is next](docs/implementation/README.md#7-progress) is written down, not hidden.
 
+Update (2026-12-31): seat refill, a run-time capacity change and a one-command launcher (`dev`, `shell`, `demo`, `token`) are added. 772 tests, 0 failures, 0 skipped, with a local JDK 21 and PostgreSQL 16 (line coverage 93.2%, branch 91.3%). The per-class tables below are from the 734-test run.
+
 > **For assessors.** This repository answers the Course Waitlist assessment (brief in [docs/01-problem-statement.md](docs/01-problem-statement.md)). The scoped feature, the in-memory core and its tests meet every acceptance criterion on their own. PostgreSQL, Docker and the bearer-token identity layer go beyond the brief's boundaries. They are declared, with reasons, in [submission.md section 4](docs/submission.md#4-scope-boundaries-where-this-build-goes-beyond-the-brief). Suggested reading order:
 > 1. [design-spec.md](docs/design-spec.md)
 > 2. [CourseOfferingServiceTest](src/test/java/com/assessment/waitlist/service/CourseOfferingServiceTest.java)
@@ -22,7 +24,19 @@ Status (2026-12-28): the **domain core, HTTP API, PostgreSQL store, Docker packa
 > 5. [submission.md](docs/submission.md): acceptance criteria traced to tests, scope departures, and what is **not** built (section 7)
 > 6. Everything else.
 >
-> To run the tests (Docker only, no local JDK, no `.env` needed): `bash scripts/test.sh` (734 tests expected). The script gives the throwaway test database random passwords for that run only. To run the API: copy `.env.example` to `.env` and set `POSTGRES_PASSWORD`, `DB_APP_PASSWORD`, `DB_MIGRATOR_PASSWORD` and `AUTH_HMAC_SECRET` to your own values, then `docker compose up -d --build`; the token and `curl` steps are in the quick start below.
+> To run the tests (Docker only, no local JDK, no `.env` needed): `bash scripts/test.sh` (772 tests expected). The script gives the throwaway test database random passwords for that run only. To run the API: copy `.env.example` to `.env` and set `POSTGRES_PASSWORD`, `DB_APP_PASSWORD`, `DB_MIGRATOR_PASSWORD` and `AUTH_HMAC_SECRET` to your own values, then `docker compose up -d --build`; the token and `curl` steps are in the quick start below.
+
+## Run it in one command
+
+You need only Java 21. You do not need Docker, a database or a `.env` file.
+
+```bash
+mvn -q -DskipTests package                       # once: builds target/course-waitlist.jar
+java -jar target/course-waitlist.jar dev         # the API on http://127.0.0.1:8080, with sample tokens
+java -jar target/course-waitlist.jar shell       # or: a console for one offering, no tokens
+```
+
+The `dev` command makes a new signing key for each run and prints tokens for an admin, a registrar and the learner `alice`, with `curl` lines to try. The data is in memory: it is lost when you stop the program. For a real deployment use `serve` (the default command) with PostgreSQL, as [Running the service](#running-the-service) tells. `java -jar target/course-waitlist.jar help` lists all the commands.
 
 ---
 
@@ -91,6 +105,8 @@ Reasons and alternatives are in [design-spec.md](docs/design-spec.md).
 
 **Domain**
 - Capacity, all-of prerequisites, FIFO waitlist with positions, skip-and-retain promotion.
+- Seat refill: staff give open seats to eligible waitlisted learners in queue order (`POST /v1/offering/promotions`), for example after a learner gets a missing prerequisite.
+- Capacity change at run time (admin): an increase fills the new seats from the waitlist at once. A decrease below the enrolled count is refused, so a change never removes an enrolled learner.
 - Results are records with a status enum. Domain failures never throw, and invalid input leaves state untouched.
 - Immutable snapshots with defensive copies; ids are validated before any lock or query.
 
@@ -102,12 +118,12 @@ Reasons and alternatives are in [design-spec.md](docs/design-spec.md).
 **Persistence**
 - PostgreSQL through JDBC and HikariCP. Each operation is one transaction holding a row lock on the offering, so drop and promotion are atomic across API instances.
 - Flyway applies versioned schema migrations at start-up, one instance at a time (an advisory lock is held around the run).
-- The service refuses to start if the stored offering definition differs from its configuration.
+- The service refuses to start if the stored prerequisites differ from its configuration. The stored capacity wins over `CAPACITY`, because an admin can change it at run time.
 - Without `DATABASE_URL` it runs fully in memory.
 
 **Security** (milestone S1, implemented)
 - OAuth2 bearer JWTs: JWKS (RS256 or ES256, https only) in production, HS256 dev tokens locally.
-- Roles LEARNER, REGISTRAR and ADMIN, mapped to four permissions. A learner may act only on their own id (`sub`).
+- Roles LEARNER, REGISTRAR and ADMIN, mapped to five permissions. A learner may act only on their own id (`sub`).
 - Errors use RFC 9457 `application/problem+json`. Default deny, and log lines are sanitized against injection.
 
 **Operate**
@@ -240,20 +256,38 @@ ADA=$(mint ada LEARNER)           # the token subject is the learner id
 
 The token is the only thing the tool prints. It is signed with `AUTH_HMAC_SECRET`, expires after the given minutes (default 60, at most 1440), and is for local development only. With a JDK on the host you can run the same class straight from the jar. Load the settings from `.env` into the shell, so the secret never appears on a command line: `set -a; . ./.env; set +a; java -cp target/course-waitlist.jar com.assessment.waitlist.security.DevTokenCli ada LEARNER`.
 
-**In memory, without Docker** (needs JDK 21 and Maven; the auth variables are still required):
+**Without Docker** (needs JDK 21 and Maven). The jar has one entry point with these commands:
+
+| Command | What it does |
+|---|---|
+| `serve` (default) | The HTTP API, configured by the environment variables above. The container image uses this command. |
+| `dev` | The HTTP API on `127.0.0.1` with the in-memory store. It ignores `DATABASE_URL`. If no `AUTH_*` key is set, it makes a new HS256 key for this run only and prints tokens for an admin, a registrar and the learner `alice`. `CAPACITY`, `PREREQUISITES` and `PORT` still apply. |
+| `shell` | A console for one offering, in memory, with no tokens. Options: `--offering ID`, `--capacity N` (default 2), `--prereq COURSE[,COURSE]`. It reads one command per line, so `shell < script.txt` also works. |
+| `demo` | Prints a full enroll, waitlist and promotion run. |
+| `token` | Mints one development token: `token <subject> <ROLE[,ROLE]> [ttlMinutes]` (reads the `AUTH_*` settings). |
 
 ```bash
 mvn -q -DskipTests package
-export AUTH_ISSUER=http://localhost/waitlist-dev AUTH_AUDIENCE=waitlist-api AUTH_HMAC_SECRET="$(openssl rand -base64 48)"
-CAPACITY=2 PREREQUISITES=CS101 java -jar target/course-waitlist.jar
+CAPACITY=2 PREREQUISITES=CS101 java -jar target/course-waitlist.jar dev
+java -jar target/course-waitlist.jar shell --capacity 2 --prereq CS101
 ```
 
-**The demo CLI** (prints a full enroll, waitlist and promotion run):
+A `shell` session:
 
-```bash
-mvn -q compile
-java -cp target/classes com.assessment.waitlist.cli.WaitlistDemoCli
+```text
+> learner ada CS101
+ada: completed courses CS101
+> enroll ada
+ada: ENROLLED. Enrolled.
+> capacity 3
+CHANGED. Capacity set to 3; promoted 0.
+> show
+CS201: capacity 3, 2 open
+  enrolled: ada
+  waitlist: (none)
 ```
+
+Type `help` for all commands: `learner`, `enroll`, `drop`, `status`, `show`, `fill`, `capacity`, `quit`. The shell has no access control. It is a tool for one person on their own computer.
 
 The Compose file publishes the API on `127.0.0.1:8080` only (loopback), so it is reachable from this machine and not from the network. **Warning: do not expose this dev-token setup beyond your machine** (no port forwarding, tunnels or `0.0.0.0` binding): anyone holding `AUTH_HMAC_SECRET` can mint an ADMIN token.
 
@@ -289,6 +323,8 @@ The examples run against `docker compose up` with the defaults (`CS201`, capacit
 | `GET /v1/offering` | 403 | yes | yes |
 | `GET`, `PUT` or `DELETE /v1/offering/enrollments/{id}` | own id only | any id | any id |
 | `PUT /v1/learners/{id}` | 403 | 403 | yes |
+| `POST /v1/offering/promotions` | 403 | yes | yes |
+| `PUT /v1/offering/capacity` | 403 | 403 | yes |
 
 **Safe retries.** `PUT` and `DELETE` on an enrollment accept an optional `Idempotency-Key` header (1 to 255 visible ASCII characters, a new random value such as a UUID for each intended operation). For 24 hours the same caller, method, learner and key get the stored status and body again and nothing runs, so a delayed retry of an enroll cannot re-enroll a learner who has since dropped. The same key with a different query string or body gets 422; an invalid key gets 400. Domain outcomes are stored (also 404, 409 and 422); 401, 403 and 500 are not. The in-memory store keeps at most `IDEMPOTENCY_MAX_ENTRIES` responses; an evicted key behaves like a new one.
 
@@ -357,6 +393,24 @@ curl -X DELETE -H "Authorization: Bearer $ADA" localhost:8080/v1/offering/enroll
 ```
 
 When someone was promoted, `promotedLearnerId` names them, and `skippedLearnerIds` lists any ineligible learners passed over (they keep their places).
+
+**Fill open seats** (registrar or admin). A seat stays open when no waitlisted learner is eligible at the drop. After you update a learner record, call this to give the open seats to eligible learners in queue order:
+
+```bash
+curl -X POST -H "Authorization: Bearer $REGISTRAR" localhost:8080/v1/offering/promotions
+# 200 {"promotedLearnerIds":["lin"],"skippedLearnerIds":[],"availableSeats":0}
+```
+
+**Change the capacity** (admin only). An increase fills the new seats from the waitlist at once:
+
+```bash
+curl -X PUT -H "Authorization: Bearer $ADMIN" "localhost:8080/v1/offering/capacity?capacity=40"
+# 200 {"status":"CHANGED","capacity":40,"promotedLearnerIds":[...],"skippedLearnerIds":[],"reason":"Capacity set to 40; promoted 2."}
+curl -X PUT -H "Authorization: Bearer $ADMIN" "localhost:8080/v1/offering/capacity?capacity=1"
+# 409 {"status":"BELOW_ENROLLED", ... ,"reason":"Capacity cannot be less than the 3 enrolled learners."}
+```
+
+A value that is not one integer from 1 to 100000 gets 400. With PostgreSQL the new capacity stays after a restart; `CAPACITY` sets only the first value of a new offering.
 
 ---
 
@@ -457,7 +511,7 @@ GitHub Actions runs the same checks as the local test command. The design is in 
 
 - **Development tokens only.** The Compose stack uses a shared HS256 secret from `.env` and `DevTokenCli` mints tokens from it. Production must use `AUTH_JWKS_URL` with a real identity provider (owner action O1) and never set `AUTH_HMAC_SECRET`.
 - `GET /v1/offering` still returns the full lists (deprecated, staff-only). Use `GET /v1/offering/waitlist?after=&limit=` (1 to 100, default 50) and `GET /v1/offering/summary`.
-- A learner who becomes eligible while waitlisted is only reconsidered at the next drop (there is no eligibility-change event).
+- A learner who becomes eligible while waitlisted gets an open seat only at the next drop, capacity increase or `POST /v1/offering/promotions`. There is no eligibility-change event. Until staff call promotions, a new learner can take an open seat before that waitlisted learner. To prevent this, call `POST /v1/offering/promotions` after each learner update.
 - Promotion scans the waitlist linearly. One lock or row lock per offering serializes its operations: correct, but a hot offering is a single queue.
 - The in-memory store's `Idempotency-Key` cap (`IDEMPOTENCY_MAX_ENTRIES`, default 10000) is global, so one subject can evict other callers' stored responses. That store is single-instance and for development only. PostgreSQL has no in-app cap; a per-subject rate limit at the gateway is required before production (owner decision O5).
 - Learner ids reject control characters and whitespace padding, but accept zero-width and look-alike characters (for example U+200B), so two ids can look identical.

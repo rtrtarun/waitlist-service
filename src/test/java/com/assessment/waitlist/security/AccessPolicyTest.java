@@ -21,6 +21,8 @@ class AccessPolicyTest {
         assertEquals(Set.of(Permission.ENROLLMENT_SELF), AccessPolicy.permissionsOf(a));
         assertFalse(AccessPolicy.canViewOffering(a));
         assertFalse(AccessPolicy.canManageLearners(a));
+        assertFalse(AccessPolicy.canFillSeats(a));
+        assertFalse(AccessPolicy.canManageOffering(a));
         assertTrue(AccessPolicy.canActOnEnrollment(a, "a"));
         assertFalse(AccessPolicy.canActOnEnrollment(a, "b"));
     }
@@ -32,6 +34,8 @@ class AccessPolicyTest {
                 AccessPolicy.permissionsOf(r));
         assertTrue(AccessPolicy.canViewOffering(r));
         assertFalse(AccessPolicy.canManageLearners(r));
+        assertTrue(AccessPolicy.canFillSeats(r));
+        assertFalse(AccessPolicy.canManageOffering(r));
         assertTrue(AccessPolicy.canActOnEnrollment(r, "someone-else"));
     }
 
@@ -41,6 +45,8 @@ class AccessPolicyTest {
         assertEquals(Set.of(Permission.values()), AccessPolicy.permissionsOf(x));
         assertTrue(AccessPolicy.canViewOffering(x));
         assertTrue(AccessPolicy.canManageLearners(x));
+        assertTrue(AccessPolicy.canFillSeats(x));
+        assertTrue(AccessPolicy.canManageOffering(x));
         assertTrue(AccessPolicy.canActOnEnrollment(x, "someone-else"));
     }
 
@@ -60,6 +66,8 @@ class AccessPolicyTest {
         assertTrue(AccessPolicy.permissionsOf(none).isEmpty());
         assertFalse(AccessPolicy.canViewOffering(none));
         assertFalse(AccessPolicy.canManageLearners(none));
+        assertFalse(AccessPolicy.canFillSeats(none));
+        assertFalse(AccessPolicy.canManageOffering(none));
         assertFalse(AccessPolicy.canActOnEnrollment(none, "a"));
     }
 

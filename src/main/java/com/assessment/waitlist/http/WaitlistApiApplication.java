@@ -17,6 +17,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.time.Clock;
+import java.util.Map;
 
 /**
  * Entry point. Configuration via environment variables (all optional unless noted):
@@ -42,9 +43,17 @@ public final class WaitlistApiApplication {
     private WaitlistApiApplication() {}
 
     public static void main(String[] args) throws Exception {
+        start(System.getenv());
+    }
+
+    /**
+     * Starts the service with {@code env} in place of the process environment (the launcher's dev mode adds
+     * development defaults). On a startup failure the process exits with status 1.
+     */
+    public static void start(Map<String, String> env) {
         JsonLogging.install(); // first: every later line, including a configuration error, is one JSON object
         try {
-            run();
+            run(env);
         } catch (IllegalArgumentException e) {
             // Configuration errors name variables, never values: message only, no stack trace.
             LOG.log(System.Logger.Level.ERROR, "Startup failed: {0}", e.getMessage());
@@ -56,9 +65,9 @@ public final class WaitlistApiApplication {
         }
     }
 
-    private static void run() throws Exception {
-        AppConfig cfg = AppConfig.fromEnv(System.getenv());
-        TokenVerifier verifier = JwtTokenVerifier.fromConfig(System.getenv()); // fail fast, before the DB
+    private static void run(Map<String, String> env) throws Exception {
+        AppConfig cfg = AppConfig.fromEnv(env);
+        TokenVerifier verifier = JwtTokenVerifier.fromConfig(env); // fail fast, before the DB
         LOG.log(System.Logger.Level.INFO, "Auth: {0}", verifier); // mode and issuer only, never a secret
         InetAddress address = cfg.bindAddress();
         OfferingConfig config = cfg.offering();

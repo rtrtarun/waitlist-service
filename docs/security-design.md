@@ -106,12 +106,15 @@ The caller's identity is the token `sub` and nothing else. No request body, quer
 | `ENROLLMENT_SELF` | Enroll or drop where target `learnerId == sub` |
 | `ENROLLMENT_ANY` | Enroll or drop any learner |
 | `LEARNER_MANAGE` | Create or replace learner records |
+| `OFFERING_MANAGE` | Change the offering definition (the capacity) |
 
-| Role | OFFERING_READ | ENROLLMENT_SELF | ENROLLMENT_ANY | LEARNER_MANAGE |
-|---|---|---|---|---|
-| LEARNER | - | yes | - | - |
-| REGISTRAR | yes | yes | yes | - |
-| ADMIN | yes | yes | yes | yes |
+| Role | OFFERING_READ | ENROLLMENT_SELF | ENROLLMENT_ANY | LEARNER_MANAGE | OFFERING_MANAGE |
+|---|---|---|---|---|---|
+| LEARNER | - | yes | - | - | - |
+| REGISTRAR | yes | yes | yes | - | - |
+| ADMIN | yes | yes | yes | yes | yes |
+
+Filling open seats (`POST /v1/offering/promotions`) needs `ENROLLMENT_ANY`, because it enrolls learners other than the caller.
 
 A principal's permissions are the union over its roles. The grant table lives in one class (`AccessPolicy`) and nowhere else.
 
@@ -131,6 +134,8 @@ A principal's permissions are the union over its roles. The grant table lives in
 | `DELETE /v1/offering/enrollments/{learnerId}` | - | own id only, else 403 | yes | yes |
 | `GET /v1/offering/enrollments/{learnerId}` (S1-10) | - | own id only, else 403 | yes | yes |
 | `PUT /v1/learners/{learnerId}` | - | 403 | 403 | yes |
+| `POST /v1/offering/promotions` | - | 403 | yes | yes |
+| `PUT /v1/offering/capacity` | - | 403 | 403 | yes |
 
 Every route not on the public allow-list requires authentication. The allow-list is exactly three routes: `GET /v1/health` (liveness), `GET /v1/health/ready` (readiness, H2-02: orchestrator probes carry no token) and `GET /v1/openapi.yaml`. A new route is protected by default; making it public requires adding it to the allow-list and this table.
 

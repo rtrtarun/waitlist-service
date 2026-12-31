@@ -9,5 +9,7 @@ public enum Permission {
     /** Enroll or drop any learner. */
     ENROLLMENT_ANY,
     /** Create or replace learner records. */
-    LEARNER_MANAGE
+    LEARNER_MANAGE,
+    /** Change the offering definition, for example its capacity. Only ADMIN has it. */
+    OFFERING_MANAGE
 }

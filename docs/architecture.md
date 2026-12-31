@@ -273,6 +273,10 @@ HTTP status mapping:
 | enroll / drop | INVALID_REQUEST | 400 |
 | drop | DROPPED, REMOVED_FROM_WAITLIST | 200 |
 | drop | NOT_ENROLLED | 404 |
+| change capacity | CHANGED, UNCHANGED | 200 |
+| change capacity | BELOW_ENROLLED | 409 |
+| change capacity | INVALID_REQUEST (capacity missing, not one integer, or not 1 to 100000) | 400 problem+json (`BAD_REQUEST`) |
+| fill open seats | (always) | 200 |
 | enroll / drop with `Idempotency-Key` | invalid key | 400 problem+json (`BAD_REQUEST`) |
 | enroll / drop with `Idempotency-Key` | key reused with a different request | 422 problem+json (`IDEMPOTENCY_KEY_REUSED`) |
 | any protected route | missing or invalid bearer token | 401 problem+json (`WWW-Authenticate`) |
@@ -281,7 +285,7 @@ HTTP status mapping:
 | any | unexpected failure | 500 problem+json (`INTERNAL_ERROR`, fixed text) |
 | any | wrong method / unknown path | 405 problem+json (with `Allow`) / 404 problem+json |
 
-Media types are split on purpose (security-design 7): domain outcomes (`EnrollResult`, `DropResult`, including their 400, 404, 409 and 422) are `application/json` and clients read the body `status`; every non-domain error is RFC 9457 `application/problem+json` with the `Problem` schema (`type`, `title`, `status`, `detail`, `code`) and fixed detail text. One exception is documented in the OpenAPI file: a malformed request URI (for example `%zz`) gets a plain-HTML 400 from the JDK server itself, before application code and identically for every caller.
+Media types are split on purpose (security-design 7): domain outcomes (`EnrollResult`, `DropResult`, `PromotionResult`, `CapacityResult`, including their 400, 404, 409 and 422) are `application/json` and clients read the body `status`; every non-domain error is RFC 9457 `application/problem+json` with the `Problem` schema (`type`, `title`, `status`, `detail`, `code`) and fixed detail text. One exception is documented in the OpenAPI file: a malformed request URI (for example `%zz`) gets a plain-HTML 400 from the JDK server itself, before application code and identically for every caller.
 
 Ordering columns: `queue_seq` (assigned on join, never changes: waitlist order) and `enrolled_seq` (assigned when a seat is taken: enrolled order), both from the sequence `registration_seq`. Re-enrolling after a drop deletes the old row and inserts a new one, so the learner gets a fresh `queue_seq` (tail).
 
@@ -499,6 +503,8 @@ Every route except the three public ones needs `Authorization: Bearer <token>`. 
 | `GET /v1/offering/waitlist?after=&limit=` | Keyset-paged waitlist ids in FIFO order, `nextAfter` cursor; limit 1 to 100, default 50 (H2-01) | REGISTRAR, ADMIN | 200 | 400, 401, 403 |
 | `GET /v1/offering/summary` | Counts only: capacity, enrolled, waitlisted, available seats (H2-01) | REGISTRAR, ADMIN | 200 | 401, 403 |
 | `PUT /v1/learners/{learnerId}?completedCourses=A,B` | Register/replace a learner (setup/test support) | ADMIN | 200 | 400, 401, 403 |
+| `POST /v1/offering/promotions` | Give open seats to eligible waitlisted learners in queue order; skip-and-retain | REGISTRAR, ADMIN | 200 | 401, 403 |
+| `PUT /v1/offering/capacity?capacity=N` | Change the capacity; an increase fills the new seats, a decrease below the enrolled count is refused | ADMIN | 200 | 400, 401, 403, 409 |
 | `GET /v1/health` | Liveness (static `{"status":"UP"}`) | public | 200 | |
 | `GET /v1/health/ready` | Readiness: 200 `{"status":"READY"}` when the store answers `SELECT 1` within 2 s, else 503 problem+json with fixed text | public | 200, 503 | |
 | `GET /v1/openapi.yaml` | Published contract | public | 200 | |
@@ -565,6 +571,7 @@ curl localhost:8080/v1/offering                                 -H "Authorizatio
 ## 23. Change Record
 | Date | Change |
 |---|---|
+| 2026-12-31 | Seat refill (`POST /v1/offering/promotions`), capacity change (`PUT /v1/offering/capacity`, new permission `OFFERING_MANAGE`), stored capacity wins over `CAPACITY`, one jar entry point with `dev` and `shell`: 772 tests, line 93.2%, branch 91.3% (local JDK 21 and PostgreSQL 16) |
 | 2026-12-25 | Synced after H2-07, H2-08, O6, T-08c, the Jackson 3 pin and the CI mutation job: 708 tests, line 93.5%, branch 92.5% (`master` after PR #57). Docs only |
 | 2026-12-28 | External review fixes: stale S1/T status text, public allow-list in section 20, Idempotency-Key check order, audit columns in the ER diagram, current interfaces in the UML diagram, stage 8 in section 14; 734 tests, line 93.4%, branch 92.8% |
 | 2026-12-25 | Synced after S1-10, H2-04, T-08 and T-09: 647 tests, line 92.8%, branch 92.7% (`master` after PR #54) | Docs only |

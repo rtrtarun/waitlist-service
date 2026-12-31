@@ -129,6 +129,59 @@ class WaitlistHttpApiTest {
     }
 
     @Test
+    void capacityIncreaseAndSeatRefillOverHttp() throws Exception {
+        for (String id : new String[] {"s1", "s2", "s3", "s4", "s5"}) {
+            learner(id, "CS101");
+            call("PUT", "/v1/offering/enrollments/" + id);
+        }
+        HttpResponse<String> bigger = call("PUT", "/v1/offering/capacity?capacity=3");
+        assertEquals(200, bigger.statusCode());
+        assertTrue(bigger.body().contains("\"status\":\"CHANGED\""), bigger.body());
+        assertTrue(bigger.body().contains("\"promotedLearnerIds\":[\"s3\"]"), bigger.body());
+
+        learner("s4", ""); // s4 loses the prerequisite while waiting
+        HttpResponse<String> drop = call("DELETE", "/v1/offering/enrollments/s1");
+        assertTrue(drop.body().contains("\"promotedLearnerId\":\"s5\""), drop.body());
+        assertEquals(200, call("DELETE", "/v1/offering/enrollments/s2").statusCode()); // s4 skipped: seat stays open
+        learner("s4", "CS101");
+        HttpResponse<String> fill = call("POST", "/v1/offering/promotions");
+        assertEquals(200, fill.statusCode());
+        assertEquals("{\"promotedLearnerIds\":[\"s4\"],\"skippedLearnerIds\":[],\"availableSeats\":0}", fill.body());
+
+        HttpResponse<String> smaller = call("PUT", "/v1/offering/capacity?capacity=1");
+        assertEquals(409, smaller.statusCode());
+        assertTrue(smaller.body().contains("BELOW_ENROLLED"), smaller.body());
+        assertTrue(call("GET", "/v1/offering/summary").body().contains("\"capacity\":3"));
+    }
+
+    @Test
+    void capacityParameterMustBeOnePlainNumberInRange() throws Exception {
+        for (String query : new String[] {"", "?capacity=", "?capacity=0", "?capacity=100001", "?capacity=-1",
+                "?capacity=1e3", "?capacity=+5", "?capacity=5&capacity=6", "?capacity", "?other=5"}) {
+            HttpResponse<String> res = callInvalidId("PUT", "/v1/offering/capacity" + query, "/v1/offering/capacity");
+            assertEquals(400, res.statusCode(), query);
+            assertEquals(PROBLEM_TYPE, contentType(res), query);
+            assertFalse(res.body().contains("100001"), "the bad value is never echoed");
+        }
+        assertEquals(2, WaitlistHttpServer.capacity("capacity=2"));
+        assertEquals(100000, WaitlistHttpServer.capacity("x=1&capacity=100000"));
+    }
+
+    @Test
+    void onlyStaffFillSeatsAndOnlyAnAdminChangesCapacity() throws Exception {
+        String learnerToken = HttpTestAuth.token("s1", "LEARNER");
+        String registrarToken = HttpTestAuth.token("r", "REGISTRAR");
+        assertEquals(403, sendAs(learnerToken, "POST", "/v1/offering/promotions").statusCode());
+        assertEquals(200, sendAs(registrarToken, "POST", "/v1/offering/promotions").statusCode());
+        assertEquals(403, sendAs(learnerToken, "PUT", "/v1/offering/capacity?capacity=5").statusCode());
+        assertEquals(403, sendAs(registrarToken, "PUT", "/v1/offering/capacity?capacity=5").statusCode());
+        assertEquals(403, sendAs(registrarToken, "PUT", "/v1/offering/capacity?capacity=0").statusCode(),
+                "the permission is checked before the value");
+        assertEquals(405, sendAs(adminToken, "GET", "/v1/offering/capacity").statusCode());
+        assertEquals(405, sendAs(adminToken, "GET", "/v1/offering/promotions").statusCode());
+    }
+
+    @Test
     void rejectionsAndInvalidRequests() throws Exception {
         learner("weak", "");
         HttpResponse<String> prereq = call("PUT", "/v1/offering/enrollments/weak");
@@ -692,6 +745,10 @@ class WaitlistHttpApiTest {
             assertTrue(yaml.contains("        - " + s.name()), "spec missing drop status " + s);
             assertTrue(yaml.contains("'" + HttpStatusMapper.forDrop(s) + "'"), "spec missing HTTP code for " + s);
         }
+        for (com.assessment.waitlist.model.CapacityStatus s : com.assessment.waitlist.model.CapacityStatus.values()) {
+            assertTrue(yaml.contains("        - " + s.name()), "spec missing capacity status " + s);
+            assertTrue(yaml.contains("'" + HttpStatusMapper.forCapacity(s) + "'"), "spec missing HTTP code for " + s);
+        }
     }
 
     // ---- Contract: security declarations, roles, 401 and 403 (security-design 9) ----
@@ -754,6 +811,8 @@ class WaitlistHttpApiTest {
                         "DELETE /v1/offering/enrollments/{learnerId}" ->
                         com.assessment.waitlist.security.AccessPolicy.canActOnEnrollment(p, "me");
                 case "PUT /v1/learners/{learnerId}" -> com.assessment.waitlist.security.AccessPolicy.canManageLearners(p);
+                case "POST /v1/offering/promotions" -> com.assessment.waitlist.security.AccessPolicy.canFillSeats(p);
+                case "PUT /v1/offering/capacity" -> com.assessment.waitlist.security.AccessPolicy.canManageOffering(p);
                 default -> throw new AssertionError("no access rule known for " + operation);
             };
             if (ok) {
